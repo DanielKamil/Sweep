@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>Interval Beep</title>
+  <meta name="theme-color" content="#4f46e5" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" href="icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main class="card">
+    <h1>Interval Beep</h1>
+
+    <div class="field">
+      <label for="interval">Beep every</label>
+      <div class="row">
+        <input id="interval" type="number" min="1" step="1" value="60" inputmode="numeric" />
+        <select id="unit">
+          <option value="1">seconds</option>
+          <option value="60" selected>minutes</option>
+          <option value="3600">hours</option>
+        </select>
+      </div>
+    </div>
+
+    <button id="toggle" class="toggle">Start</button>
+
+    <div id="status" class="status">Stopped</div>
+    <div id="next" class="next"></div>
+
+    <button id="test" class="link-btn">Test beep</button>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
