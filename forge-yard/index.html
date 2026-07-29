@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no" />
+  <title>Forge Yard</title>
+  <meta name="theme-color" content="#7ec850" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" href="icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="stage">
+    <canvas id="game"></canvas>
+
+    <div id="hud">
+      <div class="pill">
+        <span class="pill-icon gem"></span>
+        <span id="gems" class="pill-value">0</span>
+      </div>
+      <div class="pill">
+        <span class="pill-icon cash"></span>
+        <span id="money" class="pill-value">0</span>
+      </div>
+    </div>
+
+    <div id="task" class="task">Grab swords from the rack</div>
+
+    <button id="sound" class="sound-btn" aria-label="Toggle sound">&#128266;</button>
+
+    <div id="overlay" class="overlay">
+      <div class="panel">
+        <h1 class="title">Forge<span>Yard</span></h1>
+        <p id="tagline" class="tagline">Haul swords. Get paid. Buy the next upgrade.</p>
+        <div id="result" class="result hidden">
+          <div class="result-row"><span>Earned</span><strong id="finalEarned">$0</strong></div>
+          <div class="result-row"><span>Swords sold</span><strong id="finalSold">0</strong></div>
+          <div class="result-row"><span>Time</span><strong id="finalTime">0:00</strong></div>
+        </div>
+        <button id="play" class="play-btn">Play Now</button>
+        <p class="hint">Drag anywhere to walk &middot; WASD on desktop</p>
+      </div>
+    </div>
+  </div>
+
+  <script src="game.js"></script>
+</body>
+</html>

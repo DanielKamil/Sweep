@@ -28,5 +28,9 @@ screen and launched like a native app:
 
 ## Also in this repo
 
+Two playable-ad style games, both dependency-free PWAs like this one:
+
+- [`forge-yard/`](forge-yard/) — Forge Yard, the isometric idle tycoon: haul
+  stacks of swords from the forge to the counter and buy upgrade pads.
 - [`gate-rush/`](gate-rush/) — Gate Rush, the crowd-through-multiplier-gates
-  mini-game from mobile game ads. Another dependency-free PWA.
+  runner.
