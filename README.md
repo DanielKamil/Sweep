@@ -25,3 +25,8 @@ screen and launched like a native app:
   help keep timers accurate; browsers still throttle or pause background
   tabs, so for best results keep the app open and the screen on.
 - Your interval settings are remembered between visits.
+
+## Also in this repo
+
+- [`gate-rush/`](gate-rush/) — Gate Rush, the crowd-through-multiplier-gates
+  mini-game from mobile game ads. Another dependency-free PWA.
