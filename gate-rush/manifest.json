@@ -1,0 +1,25 @@
+{
+  "name": "Gate Rush",
+  "short_name": "Gate Rush",
+  "description": "Steer your crowd through multiplier gates and smash the enemy squads.",
+  "start_url": ".",
+  "scope": ".",
+  "display": "fullscreen",
+  "orientation": "portrait",
+  "background_color": "#10180f",
+  "theme_color": "#1b2a1f",
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

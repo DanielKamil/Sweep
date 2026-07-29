@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no" />
+  <title>Gate Rush</title>
+  <meta name="theme-color" content="#1b2a1f" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" href="icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="stage">
+    <canvas id="game"></canvas>
+
+    <div id="hud">
+      <div class="hud-side">
+        <div class="hud-label">Best</div>
+        <div id="best" class="hud-value">0</div>
+      </div>
+      <div id="armyWrap" class="hud-army">
+        <div id="army" class="army-count">0</div>
+      </div>
+      <div class="hud-side right">
+        <div class="hud-label">Score</div>
+        <div id="score" class="hud-value">0</div>
+      </div>
+    </div>
+
+    <button id="sound" class="sound-btn" aria-label="Toggle sound">&#128266;</button>
+
+    <div id="overlay" class="overlay">
+      <div class="panel">
+        <h1 class="title">Gate<span>Rush</span></h1>
+        <p id="tagline" class="tagline">Drag to steer. Pick the good gates. Crush the reds.</p>
+        <div id="result" class="result hidden">
+          <div class="result-row"><span>Score</span><strong id="finalScore">0</strong></div>
+          <div class="result-row"><span>Best army</span><strong id="finalArmy">0</strong></div>
+          <div class="result-row"><span>Distance</span><strong id="finalDist">0 m</strong></div>
+          <div id="newBest" class="new-best hidden">New best!</div>
+        </div>
+        <button id="play" class="play-btn">Play Now</button>
+        <p class="hint">Hold and drag anywhere &middot; arrow keys on desktop</p>
+      </div>
+    </div>
+  </div>
+
+  <script src="game.js"></script>
+</body>
+</html>
