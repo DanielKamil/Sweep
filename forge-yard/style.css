@@ -129,15 +129,13 @@ body {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: rgba(24, 44, 24, 0.6);
-  backdrop-filter: blur(3px);
-  -webkit-backdrop-filter: blur(3px);
-  transition: opacity 0.2s ease;
+  background: rgba(20, 38, 20, 0.78);
 }
 
+/* Fully removed from the compositor while playing: a full-screen layer sitting
+   over an animating canvas is exactly what made phones flash torn frames. */
 .overlay.hidden {
-  opacity: 0;
-  pointer-events: none;
+  display: none;
 }
 
 .panel {

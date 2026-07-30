@@ -37,15 +37,22 @@
   var cam = { x: 0, y: 0 };
 
   function resize() {
-    var dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-    W = canvas.clientWidth;
-    H = canvas.clientHeight;
-    canvas.width = Math.round(W * dpr);
-    canvas.height = Math.round(H * dpr);
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    var w = canvas.clientWidth;
+    var h = canvas.clientHeight;
+    var cw = Math.round(w * dpr);
+    var chh = Math.round(h * dpr);
+    if (w === W && h === H && canvas.width === cw && canvas.height === chh) return;
+    W = w;
+    H = h;
+    canvas.width = cw;
+    canvas.height = chh;
     scale = clamp(W / 315, 0.85, 2.0);
     VW = W / scale;
     VH = H / scale;
     ctx.setTransform(dpr * scale, 0, 0, dpr * scale, 0, 0);
+    bakeSprites();
+    bakeGround();
   }
 
   function proj(wx, wy, wz) {
@@ -321,6 +328,7 @@
         forges[1].locked = false;
         pallets[1].locked = false;
         belts[1].locked = false;
+        bakeGround();
         puff(forges[1].wx, forges[1].wy, 30, 26, "#f6d9a8", 150);
       }),
       makePad("cannon", 1.4, 6.6, "CANNONS", [260], function () {
@@ -878,10 +886,67 @@
     ctx.fill();
   }
 
-  function sword(x, y, s) {
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.scale(s, s);
+  // Shapes that repeat dozens of times a frame (swords in a stack, fence
+  // pieces, bushes) are rasterised once into small offscreen canvases and
+  // blitted after that: one draw call each instead of three to six.
+  var sprites = {};
+
+  function makeSprite(w, h, ox, oy, draw) {
+    var res = clamp((window.devicePixelRatio || 1) * scale, 1, 3);
+    var cv = document.createElement("canvas");
+    cv.width = Math.ceil(w * res);
+    cv.height = Math.ceil(h * res);
+    var g = cv.getContext("2d");
+    g.setTransform(res, 0, 0, res, ox * res, oy * res);
+    var real = ctx;
+    ctx = g;
+    draw();
+    ctx = real;
+    return { cv: cv, w: w, h: h, ox: ox, oy: oy };
+  }
+
+  // Same idea, but the shape is authored in world coordinates: park the camera
+  // so that world (0,0) lands on the sprite's anchor point.
+  function makeWorldSprite(w, h, ox, oy, draw) {
+    var realCam = cam;
+    var realVW = VW;
+    var realVH = VH;
+    VW = w;
+    VH = h;
+    // World (0,0) must land on the sprite's local origin; makeSprite is what
+    // shifts that origin to the anchor point, so do not apply it twice.
+    cam = { x: VW / 2, y: VH * 0.5 };
+    var sp = makeSprite(w, h, ox, oy, draw);
+    cam = realCam;
+    VW = realVW;
+    VH = realVH;
+    return sp;
+  }
+
+  function blit(sp, x, y, s) {
+    var k = s || 1;
+    ctx.drawImage(sp.cv, x - sp.ox * k, y - sp.oy * k, sp.w * k, sp.h * k);
+  }
+
+  function bakeSprites() {
+    sprites.sword = makeSprite(40, 14, 26, 7, swordShape);
+    // Bounds follow the tile height so a steeper camera cannot clip the posts.
+    var fh = 0.62 * TH;
+    var fw = Math.ceil(0.62 * TW + 8);
+    var fenceH = Math.ceil(fh + 25 + 10);
+    var fenceOY = Math.ceil(fenceH - fh / 2 - 5);
+    sprites.fenceX = makeWorldSprite(fw, fenceH, fw / 2, fenceOY, function () {
+      fencePieceShape("x");
+    });
+    sprites.fenceY = makeWorldSprite(fw, fenceH, fw / 2, fenceOY, function () {
+      fencePieceShape("y");
+    });
+    sprites.bush = makeSprite(36, 32, 18, 23, bushShape);
+    sprites.rock = makeSprite(30, 26, 15, 18, rockShape);
+    sprites.tuft = makeSprite(22, 18, 11, 14, tuftShape);
+  }
+
+  function swordShape() {
     ctx.fillStyle = "#9fd8f7";
     ctx.beginPath();
     ctx.moveTo(-13, -3.4);
@@ -900,6 +965,17 @@
     ctx.beginPath();
     ctx.arc(-22, 0, 2.6, 0, 6.2832);
     ctx.fill();
+  }
+
+  function sword(x, y, s) {
+    if (sprites.sword) {
+      blit(sprites.sword, x, y, s);
+      return;
+    }
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(s, s);
+    swordShape();
     ctx.restore();
   }
 
@@ -935,20 +1011,36 @@
     }
   }
 
-  function drawGround() {
-    // grass
-    ctx.fillStyle = "#7ec850";
-    ctx.fillRect(0, 0, VW, VH);
-    ctx.fillStyle = "rgba(255,255,255,0.05)";
-    for (var gx = -6; gx < YARD + 8; gx += 2) {
-      for (var gy = -6; gy < YARD + 8; gy += 2) {
-        if ((gx + gy) % 4 !== 0) continue;
-        diamond(gx, gy, TW / 2, TH / 2);
-        ctx.fill();
-      }
-    }
+  // The yard floor never changes, so it is rendered once into an offscreen
+  // canvas and blitted. Re-pathing ~140 diamonds every frame made frames long
+  // enough that the compositor could present one mid-draw, which showed up on
+  // phones as single-frame flashes of half-drawn ground.
+  var groundCache = null;
+  var GROUND_MIN_X = -(YARD - 1) * (TW / 2) - TW / 2;
+  var GROUND_MIN_Y = -TH / 2;
+  var GROUND_W = (YARD - 1) * TW + TW;
+  var GROUND_H = (YARD - 1) * TH + TH;
 
-    // sand yard
+  function bakeGround() {
+    var res = clamp((window.devicePixelRatio || 1) * scale, 1, 2);
+    var cv = groundCache || document.createElement("canvas");
+    cv.width = Math.round(GROUND_W * res);
+    cv.height = Math.round(GROUND_H * res);
+    var g = cv.getContext("2d");
+    g.setTransform(res, 0, 0, res, 0, 0);
+    g.clearRect(0, 0, GROUND_W, GROUND_H);
+
+    // Point the shared drawing helpers at the cache, with the camera parked so
+    // that world (0,0) lands in the right place inside it.
+    var realCtx = ctx;
+    var realCam = cam;
+    var realVW = VW;
+    var realVH = VH;
+    ctx = g;
+    VW = GROUND_W;
+    VH = GROUND_H;
+    cam = { x: GROUND_MIN_X + VW / 2, y: GROUND_MIN_Y + VH * 0.5 };
+
     for (var x = 0; x < YARD; x++) {
       for (var y = 0; y < YARD; y++) {
         diamond(x, y, TW / 2 + 0.5, TH / 2 + 0.5);
@@ -956,14 +1048,34 @@
         ctx.fill();
       }
     }
-
-    // belts sit flat on the sand
     for (var b = 0; b < belts.length; b++) {
-      if (belts[b].locked) continue;
-      drawBelt(belts[b]);
+      if (!belts[b].locked) drawBeltBase(belts[b]);
     }
 
-    // pads are painted on the ground too
+    ctx = realCtx;
+    cam = realCam;
+    VW = realVW;
+    VH = realVH;
+    groundCache = cv;
+  }
+
+  function drawGround() {
+    ctx.fillStyle = "#7ec850";
+    ctx.fillRect(0, 0, VW, VH);
+
+    if (groundCache) {
+      ctx.drawImage(
+        groundCache,
+        GROUND_MIN_X - cam.x + VW / 2,
+        GROUND_MIN_Y - cam.y + VH * 0.5,
+        GROUND_W,
+        GROUND_H
+      );
+    }
+
+    for (var b = 0; b < belts.length; b++) {
+      if (!belts[b].locked) drawBeltTread(belts[b]);
+    }
     for (var p = 0; p < pads.length; p++) {
       if (!pads[p].done) drawPad(pads[p]);
     }
@@ -980,7 +1092,7 @@
     };
   }
 
-  function drawBelt(belt) {
+  function drawBeltBase(belt) {
     var steps = 26;
     for (var i = 0; i <= steps; i++) {
       var pt = beltPoint(belt, i / steps);
@@ -988,12 +1100,14 @@
       ctx.fillStyle = i % 2 === 0 ? "#b9c0c7" : "#a7aeb5";
       ctx.fill();
     }
-    // tread marks crawling along the belt
+  }
+
+  function drawBeltTread(belt) {
     var offset = (time * 0.35) % 0.12;
+    ctx.fillStyle = "rgba(255,255,255,0.5)";
     for (var t = offset; t < 1; t += 0.12) {
       var p = beltPoint(belt, t);
       diamond(p.wx, p.wy, 6, 3);
-      ctx.fillStyle = "rgba(255,255,255,0.5)";
       ctx.fill();
     }
   }
@@ -1056,7 +1170,20 @@
     }
   }
 
+  function fencePieceShape(axis) {
+    var sx = axis === "x" ? 1 : 0.24;
+    var sy = axis === "x" ? 0.24 : 1;
+    box(0, 0, 0, sx, sy, 20, "#c98a4b", "#a86c37", "#8f5a2c");
+    box(0, 0, 20, sx * 1.06, sy * 1.06, 5, "#e0a45f", "#b87a3f", "#a06834");
+  }
+
   function drawFencePiece(f) {
+    var p = proj(f.wx, f.wy, 0);
+    var sp = f.axis === "x" ? sprites.fenceX : sprites.fenceY;
+    if (sp) {
+      blit(sp, p.x, p.y, 1);
+      return;
+    }
     var sx = f.axis === "x" ? 1 : 0.24;
     var sy = f.axis === "x" ? 0.24 : 1;
     box(f.wx, f.wy, 0, sx, sy, 20, "#c98a4b", "#a86c37", "#8f5a2c");
@@ -1255,41 +1382,52 @@
     }
   }
 
+  function tuftShape() {
+    ctx.strokeStyle = "#5aa93a";
+    ctx.lineWidth = 2.5;
+    ctx.lineCap = "round";
+    for (var i = -1; i <= 1; i++) {
+      ctx.beginPath();
+      ctx.moveTo(i * 5, 0);
+      ctx.lineTo(i * 7, -11);
+      ctx.stroke();
+    }
+  }
+
+  function rockShape() {
+    ctx.fillStyle = "rgba(0,0,0,0.14)";
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 13, 6, 0, 0, 6.2832);
+    ctx.fill();
+    ctx.fillStyle = "#9aa3ab";
+    ctx.beginPath();
+    ctx.ellipse(0, -6, 12, 9, 0, 0, 6.2832);
+    ctx.fill();
+    ctx.fillStyle = "#b6bec5";
+    ctx.beginPath();
+    ctx.ellipse(-3, -9, 7, 5, 0, 0, 6.2832);
+    ctx.fill();
+  }
+
+  function bushShape() {
+    ctx.fillStyle = "rgba(0,0,0,0.14)";
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 13, 6, 0, 0, 6.2832);
+    ctx.fill();
+    ctx.fillStyle = "#3f8f36";
+    ctx.beginPath();
+    ctx.ellipse(0, -9, 15, 12, 0, 0, 6.2832);
+    ctx.fill();
+    ctx.fillStyle = "#57a83f";
+    ctx.beginPath();
+    ctx.ellipse(-4, -13, 9, 7, 0, 0, 6.2832);
+    ctx.fill();
+  }
+
   function drawScenery(sc) {
     var p = proj(sc.wx, sc.wy, 0);
-    var s = sc.size;
-    if (sc.kind === "tuft") {
-      ctx.strokeStyle = "#5aa93a";
-      ctx.lineWidth = 2.5 * s;
-      ctx.lineCap = "round";
-      for (var i = -1; i <= 1; i++) {
-        ctx.beginPath();
-        ctx.moveTo(p.x + i * 5 * s, p.y);
-        ctx.lineTo(p.x + i * 7 * s, p.y - 11 * s);
-        ctx.stroke();
-      }
-      return;
-    }
-    shadow(sc.wx, sc.wy, 13 * s, 6 * s, 0.14);
-    if (sc.kind === "rock") {
-      ctx.fillStyle = "#9aa3ab";
-      ctx.beginPath();
-      ctx.ellipse(p.x, p.y - 6 * s, 12 * s, 9 * s, 0, 0, 6.2832);
-      ctx.fill();
-      ctx.fillStyle = "#b6bec5";
-      ctx.beginPath();
-      ctx.ellipse(p.x - 3 * s, p.y - 9 * s, 7 * s, 5 * s, 0, 0, 6.2832);
-      ctx.fill();
-    } else {
-      ctx.fillStyle = "#3f8f36";
-      ctx.beginPath();
-      ctx.ellipse(p.x, p.y - 9 * s, 15 * s, 12 * s, 0, 0, 6.2832);
-      ctx.fill();
-      ctx.fillStyle = "#57a83f";
-      ctx.beginPath();
-      ctx.ellipse(p.x - 4 * s, p.y - 13 * s, 9 * s, 7 * s, 0, 0, 6.2832);
-      ctx.fill();
-    }
+    var sp = sprites[sc.kind];
+    if (sp) blit(sp, p.x, p.y, sc.size);
   }
 
   function drawArrow() {
@@ -1406,59 +1544,66 @@
     ctx.restore();
   }
 
+  // Draw list is pooled and keyed by kind: building 80 closures per frame was
+  // pure garbage for the collector to chase.
+  var drawList = [];
+  var drawCount = 0;
+
+  function pushDraw(d, kind, ref) {
+    var item = drawList[drawCount];
+    if (!item) {
+      item = { d: 0, kind: "", ref: null };
+      drawList[drawCount] = item;
+    }
+    item.d = d;
+    item.kind = kind;
+    item.ref = ref;
+    drawCount++;
+  }
+
+  function byDepth(a, b) {
+    return a.d - b.d;
+  }
+
   function render() {
-    ctx.clearRect(0, 0, VW, VH);
     drawGround();
 
-    // Everything standing on the ground is painter-sorted back to front.
-    var items = [];
-    function push(d, fn) {
-      items.push({ d: d, fn: fn });
+    drawCount = 0;
+    var i;
+    for (i = 0; i < scenery.length; i++) pushDraw(scenery[i].wx + scenery[i].wy, "scenery", scenery[i]);
+    for (i = 0; i < fence.length; i++) pushDraw(fence[i].wx + fence[i].wy, "fence", fence[i]);
+    for (i = 0; i < forges.length; i++) {
+      if (!forges[i].locked) pushDraw(forges[i].wx + forges[i].wy, "forge", forges[i]);
     }
+    for (i = 0; i < pallets.length; i++) {
+      if (!pallets[i].locked) pushDraw(pallets[i].wx + pallets[i].wy, "pallet", pallets[i]);
+    }
+    for (i = 0; i < cannons.length; i++) pushDraw(cannons[i].wx + cannons[i].wy, "cannon", cannons[i]);
+    for (i = 0; i < customers.length; i++) pushDraw(customers[i].wx + customers[i].wy, "customer", customers[i]);
+    pushDraw(mine.wx + mine.wy, "mine", mine);
+    pushDraw(desk.wx + desk.wy, "desk", desk);
+    pushDraw(player.wx + player.wy + 0.01, "player", player);
 
-    for (var sc = 0; sc < scenery.length; sc++) {
-      (function (item) {
-        push(item.wx + item.wy, function () { drawScenery(item); });
-      })(scenery[sc]);
-    }
-    for (var i = 0; i < fence.length; i++) {
-      (function (f) {
-        push(f.wx + f.wy, function () {
-          drawFencePiece(f);
-        });
-      })(fence[i]);
-    }
-    for (var f = 0; f < forges.length; f++) {
-      (function (forge) {
-        if (!forge.locked) push(forge.wx + forge.wy, function () { drawForge(forge); });
-      })(forges[f]);
-    }
-    for (var p = 0; p < pallets.length; p++) {
-      (function (pal) {
-        if (!pal.locked) push(pal.wx + pal.wy, function () { drawPallet(pal); });
-      })(pallets[p]);
-    }
-    for (var c = 0; c < cannons.length; c++) {
-      (function (cn) {
-        push(cn.wx + cn.wy, function () { drawCannon(cn); });
-      })(cannons[c]);
-    }
-    for (var q = 0; q < customers.length; q++) {
-      (function (cu) {
-        push(cu.wx + cu.wy, function () { drawCustomer(cu); });
-      })(customers[q]);
-    }
-    push(mine.wx + mine.wy, drawMine);
-    push(desk.wx + desk.wy, drawDesk);
-    push(player.wx + player.wy + 0.01, drawPlayer);
+    drawList.length = drawCount;
+    drawList.sort(byDepth);
 
-    items.sort(function (a, b) {
-      return a.d - b.d;
-    });
-    for (var k = 0; k < items.length; k++) items[k].fn();
+    for (i = 0; i < drawCount; i++) {
+      var it = drawList[i];
+      switch (it.kind) {
+        case "scenery": drawScenery(it.ref); break;
+        case "fence": drawFencePiece(it.ref); break;
+        case "forge": drawForge(it.ref); break;
+        case "pallet": drawPallet(it.ref); break;
+        case "cannon": drawCannon(it.ref); break;
+        case "customer": drawCustomer(it.ref); break;
+        case "mine": drawMine(); break;
+        case "desk": drawDesk(); break;
+        case "player": drawPlayer(); break;
+      }
+    }
 
     drawBeltGems();
-    for (var fl = 0; fl < flights.length; fl++) drawFlight(flights[fl]);
+    for (i = 0; i < flights.length; i++) drawFlight(flights[i]);
     if (state === "playing") drawArrow();
     drawEffects();
     drawStick();
@@ -1523,6 +1668,7 @@
     runTime = 0;
     carryCap = 4;
     buildWorld();
+    bakeGround();
     state = "playing";
     resultEl.classList.add("hidden");
     overlayEl.classList.add("hidden");
@@ -1555,6 +1701,7 @@
 
   resize();
   buildWorld();
+  bakeGround();
   cam.x = 0;
   cam.y = (YARD - 1) * TH / 2;
   requestAnimationFrame(frame);
