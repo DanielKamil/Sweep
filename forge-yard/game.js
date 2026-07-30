@@ -19,8 +19,17 @@
   var MUTE_KEY = "forge-yard-muted";
 
   // Tile diamond, in pixels. Everything in the world is measured in tiles.
+  // The width:height ratio is the sine of the camera's elevation angle, so
+  // 64x41 is a camera looking down at about 40 degrees.
   var TW = 64;
-  var TH = 32;
+  var TH = 41;
+
+  // Art was authored against a 64x32 tile (a 30 degree camera). GY stretches
+  // anything lying flat on the ground -- shadows, belts, pads -- to match the
+  // current angle, and Z_SCALE foreshortens heights the way a higher camera
+  // would: the more you look down, the less of an object's height you see.
+  var GY = TH / 32;
+  var Z_SCALE = Math.cos(Math.asin(TH / TW)) / Math.cos(Math.asin(0.5));
   var YARD = 9;
   var SWORD_PRICE = 5;
   var GOAL = 700;
@@ -58,7 +67,7 @@
   function proj(wx, wy, wz) {
     return {
       x: (wx - wy) * (TW / 2) - cam.x + VW / 2,
-      y: (wx + wy) * (TH / 2) - (wz || 0) - cam.y + VH * 0.5
+      y: (wx + wy) * (TH / 2) - (wz || 0) * Z_SCALE - cam.y + VH * 0.5
     };
   }
 
@@ -882,7 +891,7 @@
     var p = proj(wx, wy, 0);
     ctx.fillStyle = "rgba(0,0,0," + (alpha || 0.16) + ")";
     ctx.beginPath();
-    ctx.ellipse(p.x, p.y, rx, ry, 0, 0, 6.2832);
+    ctx.ellipse(p.x, p.y, rx, ry * GY, 0, 0, 6.2832);
     ctx.fill();
   }
 
@@ -941,8 +950,8 @@
     sprites.fenceY = makeWorldSprite(fw, fenceH, fw / 2, fenceOY, function () {
       fencePieceShape("y");
     });
-    sprites.bush = makeSprite(36, 32, 18, 23, bushShape);
-    sprites.rock = makeSprite(30, 26, 15, 18, rockShape);
+    sprites.bush = makeSprite(36, 36, 18, 25, bushShape);
+    sprites.rock = makeSprite(30, 30, 15, 19, rockShape);
     sprites.tuft = makeSprite(22, 18, 11, 14, tuftShape);
   }
 
@@ -1096,7 +1105,7 @@
     var steps = 26;
     for (var i = 0; i <= steps; i++) {
       var pt = beltPoint(belt, i / steps);
-      diamond(pt.wx, pt.wy, 20, 10);
+      diamond(pt.wx, pt.wy, 20, 10 * GY);
       ctx.fillStyle = i % 2 === 0 ? "#b9c0c7" : "#a7aeb5";
       ctx.fill();
     }
@@ -1107,7 +1116,7 @@
     ctx.fillStyle = "rgba(255,255,255,0.5)";
     for (var t = offset; t < 1; t += 0.12) {
       var p = beltPoint(belt, t);
-      diamond(p.wx, p.wy, 6, 3);
+      diamond(p.wx, p.wy, 6, 3 * GY);
       ctx.fill();
     }
   }
@@ -1116,27 +1125,28 @@
     var price = padPrice(pad);
     var frac = clamp(pad.paid / price, 0, 1);
     var affordable = money >= price;
-    diamond(pad.wx, pad.wy, 44, 22);
+    diamond(pad.wx, pad.wy, 44, 22 * GY);
     ctx.fillStyle = affordable ? "#ffe9a8" : "#f7f3e8";
     ctx.fill();
     if (affordable) {
       ctx.save();
       ctx.strokeStyle = "rgba(255,255,255," + (0.5 + 0.5 * Math.sin(time * 5)) + ")";
       ctx.lineWidth = 3;
-      diamond(pad.wx, pad.wy, 47, 23.5);
+      diamond(pad.wx, pad.wy, 47, 23.5 * GY);
       ctx.stroke();
       ctx.restore();
     }
-    diamond(pad.wx, pad.wy, 39, 19.5);
+    var hh = 19.5 * GY;
+    diamond(pad.wx, pad.wy, 39, hh);
     ctx.fillStyle = "#8a7f6a";
     ctx.fill();
     if (frac > 0) {
       ctx.save();
-      diamond(pad.wx, pad.wy, 39, 19.5);
+      diamond(pad.wx, pad.wy, 39, hh);
       ctx.clip();
       var c = proj(pad.wx, pad.wy, 0);
       ctx.fillStyle = "#5fc96b";
-      ctx.fillRect(c.x - 40, c.y + 20 - 40 * frac, 80, 40 * frac);
+      ctx.fillRect(c.x - 40, c.y + hh - 2 * hh * frac, 80, 2 * hh * frac);
       ctx.restore();
     }
 
@@ -1209,11 +1219,11 @@
     var top = proj(forge.wx, forge.wy, 56);
     ctx.fillStyle = "#8f4f2a";
     ctx.beginPath();
-    ctx.ellipse(top.x, top.y, 20, 10, 0, 0, 6.2832);
+    ctx.ellipse(top.x, top.y, 20, 10 * GY, 0, 0, 6.2832);
     ctx.fill();
     ctx.fillStyle = forge.heat > 0.2 ? "#ffe27a" : "#f5b942";
     ctx.beginPath();
-    ctx.ellipse(top.x, top.y, 14, 7, 0, 0, 6.2832);
+    ctx.ellipse(top.x, top.y, 14, 7 * GY, 0, 0, 6.2832);
     ctx.fill();
   }
 
@@ -1397,7 +1407,7 @@
   function rockShape() {
     ctx.fillStyle = "rgba(0,0,0,0.14)";
     ctx.beginPath();
-    ctx.ellipse(0, 0, 13, 6, 0, 0, 6.2832);
+    ctx.ellipse(0, 0, 13, 6 * GY, 0, 0, 6.2832);
     ctx.fill();
     ctx.fillStyle = "#9aa3ab";
     ctx.beginPath();
@@ -1412,7 +1422,7 @@
   function bushShape() {
     ctx.fillStyle = "rgba(0,0,0,0.14)";
     ctx.beginPath();
-    ctx.ellipse(0, 0, 13, 6, 0, 0, 6.2832);
+    ctx.ellipse(0, 0, 13, 6 * GY, 0, 0, 6.2832);
     ctx.fill();
     ctx.fillStyle = "#3f8f36";
     ctx.beginPath();
@@ -1438,7 +1448,7 @@
     ctx.strokeStyle = "rgba(74,163,255," + (0.5 + pulse * 0.45) + ")";
     ctx.lineWidth = 4;
     ctx.beginPath();
-    ctx.ellipse(ring.x, ring.y, 30 + pulse * 6, 15 + pulse * 3, 0, 0, 6.2832);
+    ctx.ellipse(ring.x, ring.y, 30 + pulse * 6, (15 + pulse * 3) * GY, 0, 0, 6.2832);
     ctx.stroke();
     ctx.restore();
 

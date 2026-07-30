@@ -39,9 +39,16 @@ can keep playing after that.
 
 ## Notes
 
-- Everything is drawn to a canvas with a hand-rolled isometric projection —
-  tiles are 64×32 diamonds, props are three-face boxes, and the whole scene is
-  painter-sorted back to front each frame.
+- Everything is drawn to a canvas with a hand-rolled isometric projection.
+  Tiles are 64×41 diamonds: the width-to-height ratio is the sine of the
+  camera's elevation, so that is a camera looking down at about 40°. Two
+  constants keep the art honest at that angle — `GY` stretches anything lying
+  flat on the ground (shadows, belts, upgrade pads) and `Z_SCALE` foreshortens
+  heights, since a higher camera sees less of an object's height.
+- Props are three-face boxes and the scene is painter-sorted back to front
+  each frame. The yard floor is baked into an offscreen canvas once, and
+  repeated shapes (swords, fence pieces, bushes) are pre-rasterised into
+  sprites, which keeps a frame at roughly 200 draw calls.
 - All sound is synthesised with the Web Audio API. No image or audio files
   ship with the game apart from the two PWA icons.
 - It is a PWA, so it installs to a home screen: **iOS (Safari)** Share → "Add
