@@ -83,6 +83,46 @@ body {
   background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 34 24'><rect x='2' y='3' width='30' height='18' rx='3' fill='%2352c96b' stroke='%231d5c2c' stroke-width='2.5'/><circle cx='17' cy='12' r='5' fill='%23fbe36a' stroke='%231d5c2c' stroke-width='2'/></svg>");
 }
 
+.goal {
+  width: 148px;
+  padding: 6px 10px 7px;
+  background: rgba(255, 255, 255, 0.92);
+  border: 3px solid #23324a;
+  border-radius: 14px;
+  box-shadow: 0 3px 0 rgba(35, 50, 74, 0.3);
+  text-align: right;
+}
+
+.goal-label {
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #6b7a8f;
+}
+
+.goal-track {
+  height: 7px;
+  margin: 4px 0 3px;
+  border-radius: 4px;
+  background: #d7dee8;
+  overflow: hidden;
+}
+
+.goal-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 4px;
+  background: linear-gradient(90deg, #7ee08a, #2f9c52);
+  transition: width 0.25s ease;
+}
+
+.goal-text {
+  font-size: 11px;
+  font-weight: 800;
+  color: #23324a;
+  font-variant-numeric: tabular-nums;
+}
+
 .task {
   position: absolute;
   top: calc(16px + env(safe-area-inset-top));
@@ -174,7 +214,8 @@ body {
   border: 2px solid rgba(255, 255, 255, 0.14);
 }
 
-.result.hidden {
+.result.hidden,
+.hidden {
   display: none;
 }
 
@@ -217,6 +258,18 @@ body {
 @keyframes breathe {
   0%, 100% { transform: scale(1); }
   50% { transform: scale(1.035); }
+}
+
+.link-btn {
+  margin-top: 14px;
+  padding: 6px 10px;
+  font-family: inherit;
+  font-size: 13px;
+  color: #cfe0c4;
+  background: none;
+  border: none;
+  text-decoration: underline;
+  cursor: pointer;
 }
 
 .hint {

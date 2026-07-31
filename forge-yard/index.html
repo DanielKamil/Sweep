@@ -26,6 +26,11 @@
         <span class="pill-icon cash"></span>
         <span id="money" class="pill-value">0</span>
       </div>
+      <div class="goal">
+        <div class="goal-label">Next milestone</div>
+        <div class="goal-track"><div id="goalBar" class="goal-fill"></div></div>
+        <div id="goalText" class="goal-text">$0 / $400</div>
+      </div>
     </div>
 
     <div id="task" class="task">Grab swords from the rack</div>
@@ -35,14 +40,15 @@
     <div id="overlay" class="overlay">
       <div class="panel">
         <h1 class="title">Forge<span>Yard</span></h1>
-        <p id="tagline" class="tagline">Haul swords. Get paid. Buy the next upgrade.</p>
+        <p id="tagline" class="tagline">Haul swords. Get paid. Grow the yard forever.</p>
         <div id="result" class="result hidden">
           <div class="result-row"><span>Earned</span><strong id="finalEarned">$0</strong></div>
           <div class="result-row"><span>Swords sold</span><strong id="finalSold">0</strong></div>
-          <div class="result-row"><span>Time</span><strong id="finalTime">0:00</strong></div>
+          <div class="result-row"><span>Yard</span><strong id="finalTime">9 x 9</strong></div>
         </div>
         <button id="play" class="play-btn">Play Now</button>
         <p class="hint">Drag anywhere to walk &middot; WASD on desktop</p>
+        <button id="reset" class="link-btn hidden">Start a new yard</button>
       </div>
     </div>
   </div>

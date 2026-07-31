@@ -15,6 +15,9 @@
   var finalTimeEl = document.getElementById("finalTime");
   var playBtn = document.getElementById("play");
   var soundBtn = document.getElementById("sound");
+  var goalEl = document.getElementById("goalText");
+  var goalBarEl = document.getElementById("goalBar");
+  var resetBtn = document.getElementById("reset");
 
   var MUTE_KEY = "forge-yard-muted";
 
@@ -30,11 +33,20 @@
   // would: the more you look down, the less of an object's height you see.
   var GY = TH / 32;
   var Z_SCALE = Math.cos(Math.asin(TH / TW)) / Math.cos(Math.asin(0.5));
-  var YARD = 9;
-  var SWORD_PRICE = 5;
-  var GOAL = 700;
-  var WALK_SPEED = 3.6;
+  var YARD = 9;              // the yard grows forever via the EXPAND pad
   var PALLET_CAP = 16;
+  var FORGE_TIME = 0.95;     // seconds per sword before upgrades
+  var MINE_TIME = 0.85;      // seconds per gem before upgrades
+  var TRUNK_Y = 0.55;        // the conveyor trunk runs along the top wall
+  var SAVE_KEY = "forge-yard-save";
+
+  // Nothing has a maximum level, so progression is multipliers rather than
+  // fixed tables: prices climb geometrically and so does everything they buy.
+  var carryCap = 5;
+  var walkSpeed = 3.6;
+  var swordPrice = 5;
+  var forgeMul = 1;
+  var mineMul = 1;
 
   // ---------------------------------------------------------------- viewport
 
@@ -43,6 +55,7 @@
   var VW = 0;
   var VH = 0;
   var scale = 1;
+  var lastDpr = 1;
   var cam = { x: 0, y: 0 };
 
   function resize() {
@@ -56,10 +69,17 @@
     H = h;
     canvas.width = cw;
     canvas.height = chh;
-    scale = clamp(W / 315, 0.85, 2.0);
+    lastDpr = dpr;
+    applyScale();
+  }
+
+  // Kept separate from resize() because expanding the yard changes the zoom
+  // without changing the canvas size.
+  function applyScale() {
+    scale = clamp(W / (315 + (YARD - 9) * 24), 0.5, 2.0);
     VW = W / scale;
     VH = H / scale;
-    ctx.setTransform(dpr * scale, 0, 0, dpr * scale, 0, 0);
+    ctx.setTransform(lastDpr * scale, 0, 0, lastDpr * scale, 0, 0);
     bakeSprites();
     bakeGround();
   }
@@ -87,8 +107,21 @@
     return a + (b - a) * t;
   }
 
+  // Endless upgrades mean endless digits; keep the HUD and the pads readable.
+  function fmt(n) {
+    var v = Math.floor(n);
+    if (v < 10000) return String(v);
+    var units = ["K", "M", "B", "T", "Q"];
+    var u = -1;
+    while (v >= 1000 && u < units.length - 1) {
+      v /= 1000;
+      u++;
+    }
+    return (v < 100 ? v.toFixed(1) : String(Math.floor(v))) + units[u];
+  }
+
   function money$(v) {
-    return "$" + Math.floor(v);
+    return "$" + fmt(v);
   }
 
   // ------------------------------------------------------------------- state
@@ -116,12 +149,16 @@
   var floaters = [];
   var cannons = [];
 
-  var carryCap = 4;
   var nextCustomerIn = 0;
   var saleRun = 0;
   var lastSaleFloat = 0;
   var scenery = [];
   var arrow = null;
+  var plots = [];
+  var helpers = [];
+  var goalIndex = 0;
+  var saveTimer = 0;
+  var QUEUE = [];
 
   // ------------------------------------------------------------------- audio
 
@@ -270,98 +307,246 @@
 
   // ------------------------------------------------------------------- world
 
-  function makeForge(wx, wy, pallet, locked) {
-    return {
-      wx: wx,
-      wy: wy,
-      pallet: pallet,
-      craftTime: 0.95,
-      timer: 0,
-      input: 0,
-      heat: 0,
-      locked: !!locked
-    };
+  function makeForge(wx, wy, pallet) {
+    return { wx: wx, wy: wy, pallet: pallet, timer: 0, input: 0, heat: 0 };
   }
 
   function makePallet(wx, wy) {
-    return { wx: wx, wy: wy, stock: 0, locked: false };
+    return { wx: wx, wy: wy, stock: 0 };
   }
 
-  function makePad(id, wx, wy, label, prices, apply) {
+  function makePad(id, label, base, growth, apply) {
     return {
       id: id,
-      wx: wx,
-      wy: wy,
       label: label,
-      prices: prices,
+      base: base,
+      growth: growth,
       level: 0,
       paid: 0,
       apply: apply,
-      done: false
+      wx: 0,
+      wy: 0
     };
   }
 
+  // Geometric pricing is what makes the upgrades endless: every level costs a
+  // fixed multiple of the last, and buys a fixed multiple of the last.
   function padPrice(pad) {
-    return pad.prices[pad.level];
+    return Math.max(1, Math.round(pad.base * Math.pow(pad.growth, pad.level)));
   }
 
-  function buildWorld() {
-    var palletA = makePallet(1.6, 3.3);
-    var palletB = makePallet(7.0, 6.3);
-    palletB.locked = true;
-    pallets = [palletA, palletB];
+  function builtCount() {
+    var n = 0;
+    for (var i = 0; i < plots.length; i++) if (plots[i].built) n++;
+    return n;
+  }
 
-    forges = [makeForge(1.6, 1.4, palletA, false), makeForge(7.0, 4.6, palletB, true)];
+  // Only a couple of build sites are offered at a time: a yard full of
+  // identical markers reads as clutter, not as choice.
+  function plotOpen(i) {
+    return !plots[i].built && i < builtCount() + 2;
+  }
 
-    mine = { wx: 7.2, wy: 1.0, rate: 0.85, timer: 0, pulse: 0 };
+  function plotPrice() {
+    return Math.round(130 * Math.pow(1.6, builtCount() - 1));
+  }
 
-    belts = [
-      { path: [{ wx: 6.6, wy: 1.05 }, { wx: 4.6, wy: 1.15 }, { wx: 2.5, wy: 1.35 }], forge: forges[0], locked: false },
-      { path: [{ wx: 7.35, wy: 1.7 }, { wx: 7.3, wy: 3.1 }, { wx: 7.1, wy: 3.9 }], forge: forges[1], locked: true }
-    ];
+  // ------------------------------------------------------------------ layout
 
-    desk = { wx: 4.0, wy: 7.85, stock: 0 };
+  // Slot positions are absolute, so a station never moves once it is built --
+  // expanding the yard only reveals more slots.
+  function stationSlots() {
+    var slots = [];
+    var cols = Math.max(2, Math.floor((YARD - 2.2) / 2.4));
+    var rows = Math.max(2, Math.floor((YARD - 3.0) / 3.0));
+    for (var r = 0; r < rows; r++) {
+      for (var c = 0; c < cols; c++) {
+        slots.push({ wx: 2.5 + c * 2.4, wy: 1.2 + r * 3.0 });
+      }
+    }
+    return slots;
+  }
 
-    pads = [
-      makePad("carry", 2.4, 5.9, "CARRY", [20, 50, 110], function () {
-        carryCap += 2;
-      }),
-      makePad("forge", 0.6, 4.6, "FORGE", [30, 75, 160], function () {
-        forges[0].craftTime *= 0.72;
-        forges[1].craftTime *= 0.72;
-      }),
-      makePad("mine", 4.6, 2.5, "MINE", [25, 65, 140], function () {
-        mine.rate *= 0.72;
-      }),
-      makePad("forge2", 6.2, 6.7, "2ND FORGE", [150], function () {
-        forges[1].locked = false;
-        pallets[1].locked = false;
-        belts[1].locked = false;
-        bakeGround();
-        puff(forges[1].wx, forges[1].wy, 30, 26, "#f6d9a8", 150);
-      }),
-      makePad("cannon", 1.4, 6.6, "CANNONS", [260], function () {
-        cannons = [
-          { wx: -0.4, wy: 8.4, dir: -1 },
-          { wx: 8.4, wy: 8.4, dir: 1 },
-          { wx: 8.4, wy: -0.4, dir: 1 }
-        ];
-        puff(4, 4, 20, 30, "#ffd166", 200);
-      })
-    ];
+  function layoutPlots() {
+    var slots = stationSlots();
+    for (var i = 0; i < slots.length; i++) {
+      var found = false;
+      for (var j = 0; j < plots.length; j++) {
+        if (Math.abs(plots[j].wx - slots[i].wx) < 0.01 && Math.abs(plots[j].wy - slots[i].wy) < 0.01) {
+          found = true;
+          break;
+        }
+      }
+      if (!found) plots.push({ wx: slots[i].wx, wy: slots[i].wy, built: false, paid: 0 });
+    }
+  }
 
+  function layoutPads() {
+    var left = [];
+    var right = [];
+    for (var i = 0; i < pads.length; i++) (i % 2 ? right : left).push(pads[i]);
+    place(left, 0.6);
+    place(right, YARD - 1.6);
+
+    function place(list, x) {
+      var top = 1.4;
+      var bottom = YARD - 2.7;
+      for (var k = 0; k < list.length; k++) {
+        list[k].wx = x;
+        list[k].wy = list.length === 1 ? (top + bottom) / 2 : top + (bottom - top) * (k / (list.length - 1));
+      }
+    }
+  }
+
+  function layoutFence() {
     fence = [];
+    var gate = Math.round(desk.wx);
     for (var i = 0; i < YARD; i++) {
       fence.push({ wx: i, wy: -0.62, axis: "x" });
       fence.push({ wx: -0.62, wy: i, axis: "y" });
       fence.push({ wx: YARD - 0.38, wy: i, axis: "y" });
       // Gate gap in front of the counter.
-      if (i < 3 || i > 4) fence.push({ wx: i, wy: YARD - 0.38, axis: "x" });
+      if (i < gate - 1 || i > gate + 1) fence.push({ wx: i, wy: YARD - 0.38, axis: "x" });
     }
+  }
+
+  function layoutScenery() {
+    scenery = [];
+    var want = 40 + YARD * 4;
+    for (var i = 0; i < want; i++) {
+      var sx = rand(-7, YARD + 7);
+      var sy = rand(-7, YARD + 7);
+      // keep the yard and the path the customers walk clear
+      if (sx > -1.4 && sx < YARD + 0.4 && sy > -1.4 && sy < YARD + 0.4) continue;
+      if (sy > YARD - 1 && sy < YARD + 4 && sx > desk.wx - 2.5 && sx < desk.wx + 4) continue;
+      scenery.push({
+        wx: sx,
+        wy: sy,
+        kind: Math.random() < 0.55 ? "bush" : Math.random() < 0.6 ? "rock" : "tuft",
+        size: rand(0.75, 1.35),
+        seed: rand(0, 6.28)
+      });
+    }
+  }
+
+  // Every forge is fed by a spur dropping off the trunk that runs along the
+  // top wall, so the belt network is generated rather than hand-placed.
+  function refreshBelts() {
+    for (var i = 0; i < belts.length; i++) {
+      var f = belts[i].forge;
+      belts[i].path = [
+        { wx: mine.wx - 0.6, wy: TRUNK_Y },
+        { wx: f.wx, wy: TRUNK_Y },
+        { wx: f.wx, wy: f.wy - 0.9 }
+      ];
+    }
+  }
+
+  function layout() {
+    mine.wx = YARD - 1.7;
+    mine.wy = 0.6;
+    desk.wx = Math.floor(YARD / 2) - 0.5;
+    desk.wy = YARD - 1.15;
+    QUEUE = [
+      { wx: desk.wx - 0.5, wy: YARD + 0.6 },
+      { wx: desk.wx + 0.6, wy: YARD + 1.4 },
+      { wx: desk.wx + 1.7, wy: YARD + 2.2 }
+    ];
+    layoutPads();
+    layoutPlots();
+    layoutFence();
+    layoutScenery();
+    refreshBelts();
+  }
+
+  function buildStation(plot) {
+    var pal = makePallet(plot.wx, plot.wy + 1.6);
+    var forge = makeForge(plot.wx, plot.wy, pal);
+    pallets.push(pal);
+    forges.push(forge);
+    belts.push({ path: [], forge: forge });
+    plot.built = true;
+    plot.paid = 0;
+    refreshBelts();
+    bakeGround();
+  }
+
+  function expandYard() {
+    YARD += 2;
+    swordPrice *= 1.6;
+    layout();
+    applyScale();
+    // A fresh cannon on the new corner as a trophy for expanding.
+    cannons.push({ wx: YARD - 0.4, wy: -0.4, dir: 1 });
+    if (cannons.length > 6) cannons.shift();
+    bakeGround();
+    puff(YARD / 2, YARD / 2, 20, 30, "#ffd166", 220);
+  }
+
+  function addHelper() {
+    helpers.push({
+      wx: desk.wx + rand(-1, 1),
+      wy: desk.wy - 1.2,
+      carry: 0,
+      state: "toRack",
+      target: null,
+      step: 0,
+      face: 1,
+      cd: 0,
+      offX: rand(-0.55, 0.55),
+      offY: rand(-0.45, 0.45),
+      tint: helpers.length % 3
+    });
+  }
+
+  function buildWorld() {
+    pallets = [];
+    forges = [];
+    belts = [];
+    plots = [];
+    helpers = [];
+    cannons = [];
+    customers = [];
+    beltGems = [];
+    flights = [];
+    particles = [];
+    floaters = [];
+    scenery = [];
+
+    mine = { wx: 0, wy: 0, timer: 0, pulse: 0 };
+    desk = { wx: 0, wy: 0, stock: 0 };
+
+    pads = [
+      makePad("carry", "CARRY", 20, 1.5, function () {
+        carryCap += 2;
+      }),
+      makePad("forge", "FORGE", 30, 1.5, function () {
+        forgeMul *= 1.18;
+      }),
+      makePad("mine", "MINE", 25, 1.5, function () {
+        mineMul *= 1.18;
+      }),
+      makePad("value", "VALUE", 55, 1.5, function () {
+        swordPrice *= 1.25;
+        bakeSprites();
+      }),
+      makePad("boots", "BOOTS", 45, 1.6, function () {
+        walkSpeed = Math.min(9, walkSpeed * 1.07);
+      }),
+      makePad("hire", "HIRE", 90, 1.75, function () {
+        addHelper();
+      }),
+      makePad("expand", "EXPAND", 260, 2.2, function () {
+        expandYard();
+      })
+    ];
+
+    layout();
+    buildStation(plots[0]);
 
     player = {
-      wx: 4,
-      wy: 5.4,
+      wx: desk.wx,
+      wy: desk.wy - 2,
       vx: 0,
       vy: 0,
       face: 1,
@@ -371,44 +556,16 @@
       dropCd: 0
     };
 
-    scenery = [];
-    for (var s0 = 0; s0 < 60; s0++) {
-      var sx = rand(-7, YARD + 7);
-      var sy = rand(-7, YARD + 7);
-      // keep the yard and the path the customers walk clear
-      if (sx > -1.4 && sx < YARD + 0.4 && sy > -1.4 && sy < YARD + 0.4) continue;
-      if (sy > YARD - 1 && sx > 2 && sx < 8 && sy < YARD + 3.5) continue;
-      scenery.push({
-        wx: sx,
-        wy: sy,
-        kind: Math.random() < 0.55 ? "bush" : Math.random() < 0.6 ? "rock" : "tuft",
-        size: rand(0.75, 1.35),
-        seed: rand(0, 6.28)
-      });
-    }
-
-    customers = [];
-    beltGems = [];
-    flights = [];
-    particles = [];
-    floaters = [];
-    cannons = [];
     nextCustomerIn = 0.5;
   }
 
   // ---------------------------------------------------------------- customers
 
-  var QUEUE = [
-    { wx: 3.5, wy: 9.5 },
-    { wx: 4.6, wy: 10.3 },
-    { wx: 5.7, wy: 11.1 }
-  ];
-
   function spawnCustomer() {
     if (customers.length >= QUEUE.length) return;
     customers.push({
-      wx: 7.6,
-      wy: 11.6,
+      wx: YARD - 1.5,
+      wy: YARD + 3.2,
       want: randInt(3, 6),
       slot: customers.length,
       leaving: false,
@@ -429,8 +586,8 @@
       var c = customers[i];
       var tx, ty;
       if (c.leaving) {
-        tx = -1.5;
-        ty = 11.5;
+        tx = -2.5;
+        ty = YARD + 2.5;
         c.fade -= dt * 0.5;
         if (c.fade <= 0) {
           customers.splice(i, 1);
@@ -461,7 +618,7 @@
           c.want--;
           puff(desk.wx, desk.wy, 34, 3, "#bfe6ff", 60);
           if (c.want === 0) {
-            var bonus = Math.round(SWORD_PRICE * 4);
+            var bonus = Math.round(swordPrice * 4);
             money += bonus;
             earned += bonus;
             floater(c.wx, c.wy, 62, "+" + money$(bonus), "#ffd166", 22);
@@ -488,19 +645,20 @@
   }
 
   function updateProduction(dt) {
-    // Mine drops a gem onto the belt on a timer.
+    // The mine drops a gem onto the trunk on a timer.
     mine.timer -= dt;
     mine.pulse = Math.max(0, mine.pulse - dt * 3);
     if (mine.timer <= 0) {
-      mine.timer = mine.rate;
+      mine.timer = MINE_TIME / mineMul;
       mine.pulse = 1;
-      var open = belts.filter(function (b) {
-        return !b.locked && b.forge.input < 8;
-      });
-      if (open.length) {
-        var belt = open[Math.floor(Math.random() * open.length)];
-        beltGems.push({ belt: belt, t: 0 });
-        sfx.gem();
+      var hungriest = null;
+      for (var b = 0; b < belts.length; b++) {
+        if (belts[b].forge.input >= 8) continue;
+        if (!hungriest || belts[b].forge.input < hungriest.forge.input) hungriest = belts[b];
+      }
+      if (hungriest) {
+        beltGems.push({ belt: hungriest, t: 0 });
+        if (beltGems.length < 12) sfx.gem();
       }
     }
 
@@ -516,36 +674,90 @@
     }
 
     // Forges turn a gem into a sword, dropped on their rack.
+    var craftTime = FORGE_TIME / forgeMul;
     for (var f = 0; f < forges.length; f++) {
       var forge = forges[f];
-      if (forge.locked) continue;
       forge.heat = Math.max(0, forge.heat - dt * 2);
       if (forge.input <= 0) continue;
       if (forge.pallet.stock >= PALLET_CAP) continue;
       forge.timer -= dt;
       if (forge.timer <= 0) {
-        forge.timer = forge.craftTime;
+        forge.timer = craftTime;
         forge.input--;
         forge.heat = 1;
-        sfx.clank();
-        puff(forge.wx, forge.wy, 58, 5, "#ffb144", 70);
-        var pal = forge.pallet;
-        flyItem(
-          "sword",
-          { wx: forge.wx, wy: forge.wy, wz: 54 },
-          { wx: pal.wx, wy: pal.wy, wz: function () { return palletTopZ(pal.stock); } },
-          0.42,
-          40,
-          function () {
-            pal.stock = Math.min(PALLET_CAP, pal.stock + 1);
-          }
-        );
+        if (forges.length < 5 || Math.random() < 0.4) sfx.clank();
+        puff(forge.wx, forge.wy, 58, 4, "#ffb144", 70);
+        spawnSword(forge);
       }
     }
   }
 
+  function spawnSword(forge) {
+    var pal = forge.pallet;
+    flyItem(
+      "sword",
+      { wx: forge.wx, wy: forge.wy, wz: 54 },
+      { wx: pal.wx, wy: pal.wy, wz: function () { return palletTopZ(pal.stock); } },
+      0.42,
+      40,
+      function () {
+        pal.stock = Math.min(PALLET_CAP, pal.stock + 1);
+      }
+    );
+  }
+
   function near(a, b, r) {
     return Math.hypot(a.wx - b.wx, a.wy - b.wy) < r;
+  }
+
+  // Selling is shared: the player and every hired helper drop swords the same
+  // way, so income and animation stay in one place.
+  function sellSword(fromX, fromY, carryAfter, loud) {
+    sold++;
+    money += swordPrice;
+    earned += swordPrice;
+    saleRun += swordPrice;
+    if (loud) sfx.sell(carryAfter);
+    if (time - lastSaleFloat > 0.34) {
+      lastSaleFloat = time;
+      floater(desk.wx, desk.wy, 58, "+" + money$(saleRun), "#7ee08a", 19);
+      saleRun = 0;
+    }
+    flyItem(
+      "sword",
+      { wx: fromX, wy: fromY, wz: carryTopZ(carryAfter) },
+      { wx: desk.wx, wy: desk.wy, wz: function () { return 30 + Math.min(desk.stock, 6) * 5; } },
+      0.24,
+      30,
+      function () {
+        desk.stock++;
+      }
+    );
+    checkGoal();
+  }
+
+  function bestRack() {
+    var best = null;
+    for (var i = 0; i < pallets.length; i++) {
+      if (pallets[i].stock <= 0) continue;
+      if (!best || pallets[i].stock > best.stock) best = pallets[i];
+    }
+    return best;
+  }
+
+  // Standing on a pad or an empty plot drains money into it. Progress is
+  // banked, so stepping off pauses the purchase instead of losing it.
+  function payInto(target, price, dt) {
+    var need = price - target.paid;
+    if (need <= 0 || money <= 0) return false;
+    var spend = Math.min((price / 1.4) * dt, need, money);
+    money -= spend;
+    target.paid += spend;
+    if (Math.random() < dt * 18) {
+      sfx.tick();
+      puff(target.wx, target.wy, 8, 1, "#7ee08a", 40);
+    }
+    return target.paid >= price - 0.001;
   }
 
   function updatePlayerActions(dt) {
@@ -556,8 +768,8 @@
     if (player.carry < carryCap && player.pickCd <= 0) {
       for (var i = 0; i < pallets.length; i++) {
         var pal = pallets[i];
-        if (pal.locked || pal.stock <= 0) continue;
-        if (!near(player, pal, 1.05)) continue;
+        if (pal.stock <= 0) continue;
+        if (!near(player, pal, 1.25)) continue;
         pal.stock--;
         player.pickCd = 0.09;
         var n = player.carry;
@@ -576,55 +788,96 @@
     }
 
     // Drop at the counter.
-    if (player.carry > 0 && player.dropCd <= 0 && near(player, desk, 1.15)) {
+    if (player.carry > 0 && player.dropCd <= 0 && near(player, desk, 1.6)) {
       player.carry--;
       player.dropCd = 0.11;
-      sold++;
-      money += SWORD_PRICE;
-      earned += SWORD_PRICE;
-      sfx.sell(player.carry);
-      saleRun += SWORD_PRICE;
-      if (time - lastSaleFloat > 0.34) {
-        lastSaleFloat = time;
-        floater(desk.wx, desk.wy, 58, "+" + money$(saleRun), "#7ee08a", 19);
-        saleRun = 0;
-      }
-      flyItem(
-        "sword",
-        { wx: player.wx, wy: player.wy, wz: carryTopZ(player.carry) },
-        { wx: desk.wx, wy: desk.wy, wz: function () { return 30 + Math.min(desk.stock, 6) * 5; } },
-        0.24,
-        30,
-        function () {
-          desk.stock++;
-        }
-      );
-      if (earned >= GOAL && state === "playing") reachGoal();
+      sellSword(player.wx, player.wy, player.carry, true);
     }
 
-    // Stand on a pad to buy.
+    // Stand on a pad to buy the next level.
     for (var p = 0; p < pads.length; p++) {
       var pad = pads[p];
-      if (pad.done) continue;
       if (!near(player, pad, 0.85)) continue;
-      var price = padPrice(pad);
-      var need = price - pad.paid;
-      if (need <= 0 || money <= 0) continue;
-      var spend = Math.min(price / 1.4 * dt, need, money);
-      money -= spend;
-      pad.paid += spend;
-      if (Math.random() < dt * 18) {
-        sfx.tick();
-        puff(pad.wx, pad.wy, 8, 1, "#7ee08a", 40);
-      }
-      if (pad.paid >= price - 0.001) {
+      if (payInto(pad, padPrice(pad), dt)) {
         pad.paid = 0;
         pad.apply();
         pad.level++;
-        pad.done = pad.level >= pad.prices.length;
         sfx.buy();
         puff(pad.wx, pad.wy, 14, 20, "#ffd166", 140);
-        floater(pad.wx, pad.wy, 60, "UPGRADED!", "#ffd166", 20);
+        floater(pad.wx, pad.wy, 60, pad.label + " " + (pad.level + 1), "#ffd166", 20);
+        save();
+      }
+    }
+
+    // Stand on an empty plot to build another forge.
+    for (var q = 0; q < plots.length; q++) {
+      var plot = plots[q];
+      if (!plotOpen(q)) continue;
+      if (!near(player, plot, 0.95)) continue;
+      if (payInto(plot, plotPrice(), dt)) {
+        buildStation(plot);
+        sfx.buy();
+        puff(plot.wx, plot.wy, 20, 26, "#f6d9a8", 170);
+        floater(plot.wx, plot.wy, 70, "FORGE BUILT!", "#ffd166", 20);
+        save();
+      }
+    }
+  }
+
+  function updateHelpers(dt) {
+    var sp = walkSpeed * 0.8;
+    for (var i = 0; i < helpers.length; i++) {
+      var h = helpers[i];
+      h.cd -= dt;
+
+      var tgt;
+      if (h.state === "toRack") {
+        if (!h.target || h.target.stock <= 0) h.target = bestRack();
+        tgt = h.target || { wx: desk.wx + 1.8, wy: desk.wy - 1.6 };
+      } else {
+        tgt = desk;
+      }
+
+      var dx = tgt.wx + h.offX - h.wx;
+      var dy = tgt.wy + h.offY - h.wy;
+      var d = Math.hypot(dx, dy);
+      if (d > 0.08) {
+        var m = Math.min(d, sp * dt);
+        h.wx += (dx / d) * m;
+        h.wy += (dy / d) * m;
+        h.step += dt * 10;
+        h.face = dx - dy > 0 ? 1 : -1;
+      } else {
+        h.step *= 0.85;
+      }
+
+      if (h.state === "toRack") {
+        if (h.target && h.target.stock > 0 && h.carry < carryCap && h.cd <= 0 && near(h, h.target, 1.25)) {
+          h.target.stock--;
+          h.carry++;
+          h.cd = 0.12;
+          var pal = h.target;
+          var n = h.carry - 1;
+          flyItem(
+            "sword",
+            { wx: pal.wx, wy: pal.wy, wz: palletTopZ(pal.stock) },
+            { entity: h, wz: (function (k) { return function () { return carryTopZ(k); }; })(n) },
+            0.22,
+            26,
+            null
+          );
+        }
+        if (h.carry >= carryCap || (h.carry > 0 && (!h.target || h.target.stock <= 0))) h.state = "toDesk";
+      } else {
+        if (h.carry > 0 && h.cd <= 0 && near(h, desk, 1.6)) {
+          h.carry--;
+          h.cd = 0.14;
+          sellSword(h.wx, h.wy, h.carry, false);
+        }
+        if (h.carry <= 0) {
+          h.state = "toRack";
+          h.target = null;
+        }
       }
     }
   }
@@ -677,33 +930,178 @@
     }
   }
 
+  // Milestones never run out: each one is a fixed multiple of the last.
+  function goalTarget() {
+    return Math.round(260 * Math.pow(2.15, goalIndex));
+  }
+
+  function checkGoal() {
+    var target = goalTarget();
+    if (earned < target) return;
+    var reward = Math.round(target * 0.25);
+    money += reward;
+    goalIndex++;
+    sfx.goal();
+    floater(player.wx, player.wy, 95, "MILESTONE +" + money$(reward), "#ffd166", 24);
+    puff(player.wx, player.wy, 30, 26, "#ffd166", 210);
+    save();
+  }
+
+  function updateGoalHud() {
+    if (!goalEl) return;
+    var target = goalTarget();
+    var prev = goalIndex === 0 ? 0 : Math.round(260 * Math.pow(2.15, goalIndex - 1));
+    var frac = clamp((earned - prev) / Math.max(1, target - prev), 0, 1);
+    goalEl.textContent = money$(earned) + " / " + money$(target);
+    goalBarEl.style.width = (frac * 100).toFixed(1) + "%";
+  }
+
   function updateTask() {
     var text;
     var stock = 0;
-    for (var i = 0; i < pallets.length; i++) if (!pallets[i].locked) stock += pallets[i].stock;
+    var fullest = null;
+    for (var i = 0; i < pallets.length; i++) {
+      stock += pallets[i].stock;
+      if (!fullest || pallets[i].stock > fullest.stock) fullest = pallets[i];
+    }
 
     var cheapest = null;
     for (var p = 0; p < pads.length; p++) {
       var pad = pads[p];
-      if (pad.done) continue;
       if (money >= padPrice(pad) && (!cheapest || padPrice(pad) < padPrice(cheapest))) cheapest = pad;
+    }
+
+    var plot = null;
+    for (var q = 0; q < plots.length; q++) {
+      if (plotOpen(q) && money >= plotPrice()) {
+        plot = plots[q];
+        break;
+      }
     }
 
     if (player.carry > 0) {
       text = "Carry them to the counter";
       arrow = desk;
+    } else if (plot && (!cheapest || plotPrice() <= padPrice(cheapest))) {
+      text = "Build a forge on the empty plot";
+      arrow = plot;
     } else if (cheapest) {
       text = "Stand on the " + money$(padPrice(cheapest)) + " " + cheapest.label + " pad";
       arrow = cheapest;
     } else if (stock > 0) {
-      text = "Walk over the rack to grab swords";
-      arrow = pallets[0].stock > 0 || pallets[1].locked ? pallets[0] : pallets[1];
+      text = "Walk over a rack to grab swords";
+      arrow = fullest;
     } else {
-      text = "The forge is working — wait for swords";
+      text = forges.length > 1 ? "The forges are working — wait for swords" : "The forge is working — wait for swords";
       arrow = null;
     }
 
     if (taskEl.textContent !== text) taskEl.textContent = text;
+  }
+
+  // ------------------------------------------------------------------- save
+
+  function save() {
+    try {
+      var built = [];
+      for (var i = 0; i < plots.length; i++) {
+        if (plots[i].built) built.push([plots[i].wx, plots[i].wy]);
+      }
+      localStorage.setItem(SAVE_KEY, JSON.stringify({
+        v: 1,
+        money: money,
+        earned: earned,
+        gems: gems,
+        sold: sold,
+        runTime: runTime,
+        yard: YARD,
+        carryCap: carryCap,
+        walkSpeed: walkSpeed,
+        swordPrice: swordPrice,
+        forgeMul: forgeMul,
+        mineMul: mineMul,
+        goalIndex: goalIndex,
+        helpers: helpers.length,
+        pads: pads.map(function (p) { return p.level; }),
+        built: built
+      }));
+    } catch (e) {
+      /* storage unavailable */
+    }
+  }
+
+  function clearSave() {
+    try {
+      localStorage.removeItem(SAVE_KEY);
+    } catch (e) {
+      /* storage unavailable */
+    }
+  }
+
+  function resetProgress() {
+    money = 0;
+    earned = 0;
+    gems = 0;
+    sold = 0;
+    runTime = 0;
+    goalIndex = 0;
+    carryCap = 5;
+    walkSpeed = 3.6;
+    swordPrice = 5;
+    forgeMul = 1;
+    mineMul = 1;
+    YARD = 9;
+  }
+
+  function loadGame() {
+    var raw = null;
+    try {
+      raw = localStorage.getItem(SAVE_KEY);
+    } catch (e) {
+      return false;
+    }
+    if (!raw) return false;
+    var d;
+    try {
+      d = JSON.parse(raw);
+    } catch (e) {
+      return false;
+    }
+    if (!d || d.v !== 1) return false;
+
+    resetProgress();
+    YARD = d.yard || 9;
+    buildWorld();
+
+    money = d.money || 0;
+    earned = d.earned || 0;
+    gems = d.gems || 0;
+    sold = d.sold || 0;
+    runTime = d.runTime || 0;
+    carryCap = d.carryCap || 5;
+    walkSpeed = d.walkSpeed || 3.6;
+    swordPrice = d.swordPrice || 5;
+    forgeMul = d.forgeMul || 1;
+    mineMul = d.mineMul || 1;
+    goalIndex = d.goalIndex || 0;
+
+    var levels = d.pads || [];
+    for (var i = 0; i < pads.length; i++) pads[i].level = levels[i] || 0;
+
+    var built = d.built || [];
+    for (var b = 0; b < built.length; b++) {
+      for (var j = 0; j < plots.length; j++) {
+        if (plots[j].built) continue;
+        if (Math.abs(plots[j].wx - built[b][0]) < 0.01 && Math.abs(plots[j].wy - built[b][1]) < 0.01) {
+          buildStation(plots[j]);
+          break;
+        }
+      }
+    }
+
+    for (var h = 0; h < (d.helpers || 0); h++) addHelper();
+    applyScale();
+    return true;
   }
 
   function updateCamera(dt) {
@@ -770,8 +1168,8 @@
     var len = Math.hypot(vx, vy);
     var mag = Math.hypot(moveX, moveY);
     if (len > 0.0001 && mag > 0.01) {
-      vx = (vx / len) * WALK_SPEED * mag;
-      vy = (vy / len) * WALK_SPEED * mag;
+      vx = (vx / len) * walkSpeed * mag;
+      vy = (vy / len) * walkSpeed * mag;
       player.step += dt * 11;
       if (moveX > 0.08) player.face = 1;
       else if (moveX < -0.08) player.face = -1;
@@ -955,8 +1353,25 @@
     sprites.tuft = makeSprite(22, 18, 11, 14, tuftShape);
   }
 
+  // Swords visibly improve as the VALUE upgrade climbs, which is the cheapest
+  // possible progression feedback: one repaint of one sprite.
+  var SWORD_TIERS = [
+    { blade: "#9fd8f7", edge: "#e8f7ff", guard: "#ffc23a", grip: "#e0459b" },
+    { blade: "#cfd6de", edge: "#ffffff", guard: "#c98a4b", grip: "#7a4f2b" },
+    { blade: "#ffe08a", edge: "#fff6cf", guard: "#d99a1f", grip: "#8a5a12" },
+    { blade: "#9df5c6", edge: "#e6fff4", guard: "#2fa46b", grip: "#17694a" },
+    { blade: "#d7b3ff", edge: "#f3e9ff", guard: "#8b5cf6", grip: "#4c2a85" }
+  ];
+
+  function swordTier() {
+    var lv = 0;
+    for (var i = 0; i < pads.length; i++) if (pads[i].id === "value") lv = pads[i].level;
+    return Math.min(SWORD_TIERS.length - 1, Math.floor(lv / 3));
+  }
+
   function swordShape() {
-    ctx.fillStyle = "#9fd8f7";
+    var kit = SWORD_TIERS[swordTier()];
+    ctx.fillStyle = kit.blade;
     ctx.beginPath();
     ctx.moveTo(-13, -3.4);
     ctx.lineTo(4, -3.4);
@@ -965,11 +1380,11 @@
     ctx.lineTo(-13, 3.4);
     ctx.closePath();
     ctx.fill();
-    ctx.fillStyle = "#e8f7ff";
+    ctx.fillStyle = kit.edge;
     ctx.fillRect(-12, -2.6, 15, 2.1);
-    ctx.fillStyle = "#ffc23a";
+    ctx.fillStyle = kit.guard;
     ctx.fillRect(-16.5, -5.4, 4.2, 10.8);
-    ctx.fillStyle = "#e0459b";
+    ctx.fillStyle = kit.grip;
     ctx.fillRect(-21.5, -2.2, 5.5, 4.4);
     ctx.beginPath();
     ctx.arc(-22, 0, 2.6, 0, 6.2832);
@@ -1013,7 +1428,7 @@
   }
 
   function stackOfSwords(x, y, n, spread) {
-    var count = Math.min(n, 16);
+    var count = Math.min(n, 10);
     for (var i = 0; i < count; i++) {
       var off = Math.sin(i * 1.7) * (spread || 1.6);
       sword(x + off, y - i * 5.4, 1);
@@ -1025,13 +1440,23 @@
   // enough that the compositor could present one mid-draw, which showed up on
   // phones as single-frame flashes of half-drawn ground.
   var groundCache = null;
-  var GROUND_MIN_X = -(YARD - 1) * (TW / 2) - TW / 2;
-  var GROUND_MIN_Y = -TH / 2;
-  var GROUND_W = (YARD - 1) * TW + TW;
-  var GROUND_H = (YARD - 1) * TH + TH;
+  var GROUND_MIN_X = 0;
+  var GROUND_MIN_Y = 0;
+  var GROUND_W = 0;
+  var GROUND_H = 0;
 
   function bakeGround() {
+    GROUND_MIN_X = -(YARD - 1) * (TW / 2) - TW / 2;
+    GROUND_MIN_Y = -TH / 2;
+    GROUND_W = (YARD - 1) * TW + TW;
+    GROUND_H = (YARD - 1) * TH + TH;
     var res = clamp((window.devicePixelRatio || 1) * scale, 1, 2);
+    // A big yard must not turn into a huge texture: keep the cache under a
+    // fixed pixel budget by dropping its resolution as the yard grows.
+    var budget = 3.2e6;
+    if (GROUND_W * GROUND_H * res * res > budget) {
+      res = Math.max(0.6, Math.sqrt(budget / (GROUND_W * GROUND_H)));
+    }
     var cv = groundCache || document.createElement("canvas");
     cv.width = Math.round(GROUND_W * res);
     cv.height = Math.round(GROUND_H * res);
@@ -1058,7 +1483,7 @@
       }
     }
     for (var b = 0; b < belts.length; b++) {
-      if (!belts[b].locked) drawBeltBase(belts[b]);
+      drawBeltBase(belts[b]);
     }
 
     ctx = realCtx;
@@ -1083,10 +1508,14 @@
     }
 
     for (var b = 0; b < belts.length; b++) {
-      if (!belts[b].locked) drawBeltTread(belts[b]);
+      // tread marks only matter on belts you can actually see moving
+      if (visible(belts[b].forge.wx, belts[b].forge.wy, 220)) drawBeltTread(belts[b]);
     }
     for (var p = 0; p < pads.length; p++) {
-      if (!pads[p].done) drawPad(pads[p]);
+      if (visible(pads[p].wx, pads[p].wy)) drawPad(pads[p]);
+    }
+    for (var q = 0; q < plots.length; q++) {
+      if (plotOpen(q) && visible(plots[q].wx, plots[q].wy)) drawPlot(plots[q]);
     }
   }
 
@@ -1121,36 +1550,35 @@
     }
   }
 
-  function drawPad(pad) {
-    var price = padPrice(pad);
-    var frac = clamp(pad.paid / price, 0, 1);
-    var affordable = money >= price;
-    diamond(pad.wx, pad.wy, 44, 22 * GY);
+  function padFace(wx, wy, price, paid, label, sub, affordable) {
+    var frac = clamp(paid / price, 0, 1);
+    diamond(wx, wy, 44, 22 * GY);
     ctx.fillStyle = affordable ? "#ffe9a8" : "#f7f3e8";
     ctx.fill();
     if (affordable) {
       ctx.save();
       ctx.strokeStyle = "rgba(255,255,255," + (0.5 + 0.5 * Math.sin(time * 5)) + ")";
       ctx.lineWidth = 3;
-      diamond(pad.wx, pad.wy, 47, 23.5 * GY);
+      diamond(wx, wy, 47, 23.5 * GY);
       ctx.stroke();
       ctx.restore();
     }
+
     var hh = 19.5 * GY;
-    diamond(pad.wx, pad.wy, 39, hh);
+    diamond(wx, wy, 39, hh);
     ctx.fillStyle = "#8a7f6a";
     ctx.fill();
     if (frac > 0) {
       ctx.save();
-      diamond(pad.wx, pad.wy, 39, hh);
+      diamond(wx, wy, 39, hh);
       ctx.clip();
-      var c = proj(pad.wx, pad.wy, 0);
+      var c0 = proj(wx, wy, 0);
       ctx.fillStyle = "#5fc96b";
-      ctx.fillRect(c.x - 40, c.y + hh - 2 * hh * frac, 80, 2 * hh * frac);
+      ctx.fillRect(c0.x - 40, c0.y + hh - 2 * hh * frac, 80, 2 * hh * frac);
       ctx.restore();
     }
 
-    var p = proj(pad.wx, pad.wy, 0);
+    var p = proj(wx, wy, 0);
     ctx.save();
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
@@ -1158,14 +1586,13 @@
     ctx.strokeStyle = "rgba(0,0,0,0.45)";
     ctx.lineWidth = 3;
     ctx.font = "800 15px 'Trebuchet MS', sans-serif";
-    ctx.strokeText(money$(price), p.x, p.y - 4);
-    ctx.fillText(money$(price), p.x, p.y - 4);
+    ctx.strokeText(label, p.x, p.y - 4);
+    ctx.fillText(label, p.x, p.y - 4);
     ctx.font = "800 9px 'Trebuchet MS', sans-serif";
-    ctx.strokeText(pad.label, p.x, p.y + 9);
-    ctx.fillText(pad.label, p.x, p.y + 9);
+    ctx.strokeText(sub, p.x, p.y + 9);
+    ctx.fillText(sub, p.x, p.y + 9);
     ctx.restore();
 
-    // chevrons
     var bounce = Math.sin(time * 4) * 2;
     ctx.strokeStyle = "#fff";
     ctx.lineWidth = 3;
@@ -1178,6 +1605,24 @@
       ctx.lineTo(p.x + 8, yy + 5);
       ctx.stroke();
     }
+    return p;
+  }
+
+  function drawPad(pad) {
+    var price = padPrice(pad);
+    padFace(pad.wx, pad.wy, price, pad.paid, money$(price), pad.label + " Lv" + (pad.level + 1), money >= price);
+  }
+
+  function drawPlot(plot) {
+    var price = plotPrice();
+    var p = padFace(plot.wx, plot.wy, price, plot.paid, money$(price), "NEW FORGE", money >= price);
+    ctx.save();
+    ctx.setLineDash([7, 6]);
+    ctx.strokeStyle = "rgba(255,255,255,0.75)";
+    ctx.lineWidth = 3;
+    diamond(plot.wx, plot.wy, 52, 26 * GY);
+    ctx.stroke();
+    ctx.restore();
   }
 
   function fencePieceShape(axis) {
@@ -1201,7 +1646,6 @@
   }
 
   function drawForge(forge) {
-    if (forge.locked) return;
     shadow(forge.wx, forge.wy, 40, 20, 0.18);
     box(forge.wx, forge.wy, 0, 1.5, 1.5, 26, "#9aa1a8", "#7d848b", "#6b7278");
     // fire mouths
@@ -1238,13 +1682,12 @@
   }
 
   function drawPallet(pal) {
-    if (pal.locked) return;
     shadow(pal.wx, pal.wy, 34, 17, 0.16);
     box(pal.wx, pal.wy, 0, 1.15, 1.15, 12, "#c98a4b", "#a86c37", "#8f5a2c");
     var p = proj(pal.wx, pal.wy, 12);
     stackOfSwords(p.x, p.y - 4, pal.stock, 2);
     if (pal.stock > 0) {
-      badge(p.x + 26, p.y - Math.min(pal.stock, 16) * 5.4 - 12, String(pal.stock), "#2f7a3c");
+      badge(p.x + 26, p.y - Math.min(pal.stock, 10) * 5.4 - 12, fmt(pal.stock), "#2f7a3c");
     }
   }
 
@@ -1259,9 +1702,9 @@
     ctx.font = "800 15px 'Trebuchet MS', sans-serif";
     ctx.lineWidth = 4;
     ctx.strokeStyle = "rgba(255,255,255,0.9)";
-    ctx.strokeText(money$(SWORD_PRICE), p.x, p.y + 20);
+    ctx.strokeText(money$(swordPrice), p.x, p.y + 20);
     ctx.fillStyle = "#2f7a3c";
-    ctx.fillText(money$(SWORD_PRICE), p.x, p.y + 20);
+    ctx.fillText(money$(swordPrice), p.x, p.y + 20);
     ctx.restore();
     stackOfSwords(p.x, p.y - 4, desk.stock, 2);
   }
@@ -1354,6 +1797,26 @@
       stackOfSwords(p.x, p.y - 44, player.carry, 2.2);
       badge(p.x + 26, p.y - 46 - Math.min(player.carry, 16) * 5.4, player.carry + "/" + carryCap, "#23324a");
     }
+  }
+
+  var HELPER_KIT = [
+    { body: "#5ac8f5", legs: "#2f9ad1", hat: "#ffd75e" },
+    { body: "#b98ef5", legs: "#8b5cc9", hat: "#ffe9a8" },
+    { body: "#f58ea8", legs: "#c96a83", hat: "#cfe8ff" }
+  ];
+
+  function drawHelper(h) {
+    var kit = HELPER_KIT[h.tint % HELPER_KIT.length];
+    var p = drawGuy(h.wx, h.wy, 0, {
+      step: h.step,
+      face: h.face,
+      body: kit.body,
+      legs: kit.legs,
+      skin: "#ffd9a8",
+      hat: kit.hat,
+      cape: false
+    });
+    if (h.carry > 0) stackOfSwords(p.x, p.y - 44, h.carry, 2.2);
   }
 
   function drawCustomer(c) {
@@ -1575,21 +2038,42 @@
     return a.d - b.d;
   }
 
+  // A grown yard is mostly off-camera, so anything outside the view is skipped
+  // before it ever reaches the draw list.
+  function visible(wx, wy, margin) {
+    var m = margin || 90;
+    var sx = (wx - wy) * (TW / 2) - cam.x + VW / 2;
+    if (sx < -m || sx > VW + m) return false;
+    var sy = (wx + wy) * (TH / 2) - cam.y + VH * 0.5;
+    return sy > -m * 2 && sy < VH + m;
+  }
+
   function render() {
     drawGround();
 
     drawCount = 0;
     var i;
-    for (i = 0; i < scenery.length; i++) pushDraw(scenery[i].wx + scenery[i].wy, "scenery", scenery[i]);
-    for (i = 0; i < fence.length; i++) pushDraw(fence[i].wx + fence[i].wy, "fence", fence[i]);
+    for (i = 0; i < scenery.length; i++) {
+      if (visible(scenery[i].wx, scenery[i].wy)) pushDraw(scenery[i].wx + scenery[i].wy, "scenery", scenery[i]);
+    }
+    for (i = 0; i < fence.length; i++) {
+      if (visible(fence[i].wx, fence[i].wy)) pushDraw(fence[i].wx + fence[i].wy, "fence", fence[i]);
+    }
     for (i = 0; i < forges.length; i++) {
-      if (!forges[i].locked) pushDraw(forges[i].wx + forges[i].wy, "forge", forges[i]);
+      if (visible(forges[i].wx, forges[i].wy, 130)) pushDraw(forges[i].wx + forges[i].wy, "forge", forges[i]);
     }
     for (i = 0; i < pallets.length; i++) {
-      if (!pallets[i].locked) pushDraw(pallets[i].wx + pallets[i].wy, "pallet", pallets[i]);
+      if (visible(pallets[i].wx, pallets[i].wy, 150)) pushDraw(pallets[i].wx + pallets[i].wy, "pallet", pallets[i]);
     }
-    for (i = 0; i < cannons.length; i++) pushDraw(cannons[i].wx + cannons[i].wy, "cannon", cannons[i]);
-    for (i = 0; i < customers.length; i++) pushDraw(customers[i].wx + customers[i].wy, "customer", customers[i]);
+    for (i = 0; i < cannons.length; i++) {
+      if (visible(cannons[i].wx, cannons[i].wy)) pushDraw(cannons[i].wx + cannons[i].wy, "cannon", cannons[i]);
+    }
+    for (i = 0; i < helpers.length; i++) {
+      if (visible(helpers[i].wx, helpers[i].wy)) pushDraw(helpers[i].wx + helpers[i].wy, "helper", helpers[i]);
+    }
+    for (i = 0; i < customers.length; i++) {
+      if (visible(customers[i].wx, customers[i].wy)) pushDraw(customers[i].wx + customers[i].wy, "customer", customers[i]);
+    }
     pushDraw(mine.wx + mine.wy, "mine", mine);
     pushDraw(desk.wx + desk.wy, "desk", desk);
     pushDraw(player.wx + player.wy + 0.01, "player", player);
@@ -1605,6 +2089,7 @@
         case "forge": drawForge(it.ref); break;
         case "pallet": drawPallet(it.ref); break;
         case "cannon": drawCannon(it.ref); break;
+        case "helper": drawHelper(it.ref); break;
         case "customer": drawCustomer(it.ref); break;
         case "mine": drawMine(); break;
         case "desk": drawDesk(); break;
@@ -1627,15 +2112,23 @@
     updatePlayer(dt);
     updateProduction(dt);
     updatePlayerActions(dt);
+    updateHelpers(dt);
     updateCustomers(dt);
     updateFlights(dt);
     updateEffects(dt);
     updateCamera(dt);
     updateTask();
+    updateGoalHud();
 
-    moneyEl.textContent = Math.floor(money);
-    gemsEl.textContent = gems;
+    moneyEl.textContent = fmt(money);
+    gemsEl.textContent = fmt(gems);
     runTime += dt;
+
+    saveTimer -= dt;
+    if (saveTimer <= 0) {
+      saveTimer = 5;
+      save();
+    }
   }
 
   function frame(now) {
@@ -1655,43 +2148,29 @@
 
   // ------------------------------------------------------------------- flow
 
-  function reachGoal() {
-    state = "done";
-    sfx.goal();
-    var mins = Math.floor(runTime / 60);
-    var secs = Math.floor(runTime % 60);
-    finalEarnedEl.textContent = money$(earned);
-    finalSoldEl.textContent = sold;
-    finalTimeEl.textContent = mins + ":" + (secs < 10 ? "0" : "") + secs;
-    resultEl.classList.remove("hidden");
-    taglineEl.textContent = "The yard is humming. Nice work, boss.";
-    playBtn.textContent = "Keep Playing";
-    overlayEl.classList.remove("hidden");
-  }
-
-  function startGame() {
+  function startPlaying() {
     ensureAudio();
-    money = 0;
-    earned = 0;
-    gems = 0;
-    sold = 0;
-    runTime = 0;
-    carryCap = 4;
-    buildWorld();
-    bakeGround();
     state = "playing";
-    resultEl.classList.add("hidden");
     overlayEl.classList.add("hidden");
   }
 
-  playBtn.addEventListener("click", function () {
-    if (state === "done") {
-      overlayEl.classList.add("hidden");
-      state = "playing";
-      return;
-    }
-    startGame();
-  });
+  function newYard() {
+    clearSave();
+    resetProgress();
+    buildWorld();
+    applyScale();
+    cam.x = 0;
+    cam.y = (YARD - 1) * TH / 2;
+  }
+
+  playBtn.addEventListener("click", startPlaying);
+
+  if (resetBtn) {
+    resetBtn.addEventListener("click", function () {
+      newYard();
+      startPlaying();
+    });
+  }
 
   soundBtn.addEventListener("click", function () {
     muted = !muted;
@@ -1709,11 +2188,33 @@
   window.addEventListener("orientationchange", resize);
 
 
+
   resize();
-  buildWorld();
-  bakeGround();
+  if (!loadGame()) {
+    resetProgress();
+    buildWorld();
+    bakeGround();
+  }
   cam.x = 0;
   cam.y = (YARD - 1) * TH / 2;
+  updateGoalHud();
+  moneyEl.textContent = fmt(money);
+  gemsEl.textContent = fmt(gems);
+  if (earned > 0) {
+    taglineEl.textContent = "Your yard is where you left it.";
+    playBtn.textContent = "Continue";
+    finalEarnedEl.textContent = money$(earned);
+    finalSoldEl.textContent = fmt(sold);
+    finalTimeEl.textContent = YARD + " x " + YARD;
+    resultEl.classList.remove("hidden");
+    if (resetBtn) resetBtn.classList.remove("hidden");
+  }
+
+  window.addEventListener("pagehide", save);
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "hidden") save();
+  });
+
   requestAnimationFrame(frame);
 
   if ("serviceWorker" in navigator) {
