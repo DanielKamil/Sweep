@@ -48,6 +48,32 @@
   var forgeMul = 1;
   var mineMul = 1;
 
+  // A workshop tier is the endless outer loop. Each one makes a different
+  // product, starts bigger than the last and caps bigger than the last, so a
+  // single yard can never inflate to something unplayable.
+  var tier = 0;
+  var tierMul = 1;
+
+  var PRODUCTS = [
+    { name: "SWORDS", unit: "sword" },
+    { name: "SHIELDS", unit: "shield" },
+    { name: "AXES", unit: "axe" },
+    { name: "CROWNS", unit: "crown" },
+    { name: "STAVES", unit: "staff" }
+  ];
+
+  function product() {
+    return PRODUCTS[tier % PRODUCTS.length];
+  }
+
+  function startYard() {
+    return 9 + tier * 2;
+  }
+
+  function maxYard() {
+    return 15 + tier * 4;
+  }
+
   // ---------------------------------------------------------------- viewport
 
   var W = 0;
@@ -347,8 +373,11 @@
     return !plots[i].built && i < builtCount() + 2;
   }
 
-  function plotPrice() {
-    return Math.round(130 * Math.pow(1.6, builtCount() - 1));
+  // A plot's price is fixed the moment the plot appears. Deriving it from how
+  // many stations you already own meant buying one silently re-priced all the
+  // others, which is not how a shop works.
+  function plotPriceFor(index) {
+    return Math.round(130 * Math.pow(2.0, Math.max(0, index - 1)));
   }
 
   // ------------------------------------------------------------------ layout
@@ -377,7 +406,15 @@
           break;
         }
       }
-      if (!found) plots.push({ wx: slots[i].wx, wy: slots[i].wy, built: false, paid: 0 });
+      if (!found) {
+        plots.push({
+          wx: slots[i].wx,
+          wy: slots[i].wy,
+          built: false,
+          paid: 0,
+          price: plotPriceFor(plots.length)
+        });
+      }
     }
   }
 
@@ -410,12 +447,28 @@
     }
   }
 
+  function decorBlocked(wx, wy) {
+    if (wy < 1.2) return true;
+    if (Math.hypot(wx - desk.wx, wy - desk.wy) < 2.4) return true;
+    if (Math.hypot(wx - mine.wx, wy - mine.wy) < 2.0) return true;
+    var i;
+    for (i = 0; i < plots.length; i++) {
+      if (Math.hypot(wx - plots[i].wx, wy - plots[i].wy) < 1.5) return true;
+      if (Math.hypot(wx - plots[i].wx, wy - (plots[i].wy + 1.6)) < 1.5) return true;
+    }
+    for (i = 0; i < pads.length; i++) {
+      if (Math.hypot(wx - pads[i].wx, wy - pads[i].wy) < 1.3) return true;
+    }
+    return false;
+  }
+
   function layoutScenery() {
     scenery = [];
+    var i;
     var want = 40 + YARD * 4;
-    for (var i = 0; i < want; i++) {
-      var sx = rand(-7, YARD + 7);
-      var sy = rand(-7, YARD + 7);
+    for (i = 0; i < want; i++) {
+      var sx = rand(-8, YARD + 8);
+      var sy = rand(-8, YARD + 8);
       // keep the yard and the path the customers walk clear
       if (sx > -1.4 && sx < YARD + 0.4 && sy > -1.4 && sy < YARD + 0.4) continue;
       if (sy > YARD - 1 && sy < YARD + 4 && sx > desk.wx - 2.5 && sx < desk.wx + 4) continue;
@@ -424,6 +477,49 @@
         wy: sy,
         kind: Math.random() < 0.55 ? "bush" : Math.random() < 0.6 ? "rock" : "tuft",
         size: rand(0.75, 1.35),
+        seed: rand(0, 6.28)
+      });
+    }
+
+    // Props inside the fence where machinery leaves room, plus a ring on the
+    // grass just outside it -- a small yard is packed, so without the ring
+    // there would be nowhere for decoration to live.
+    var kinds = ["barrel", "crate", "banner", "torch"];
+    var tries = 0;
+    var placed = 0;
+    var wantInside = Math.round(YARD * 0.7);
+    while (placed < wantInside && tries < wantInside * 14) {
+      tries++;
+      var dx = rand(0.6, YARD - 1.4);
+      var dy = rand(1.2, YARD - 1.6);
+      if (decorBlocked(dx, dy)) continue;
+      scenery.push({
+        wx: dx,
+        wy: dy,
+        kind: kinds[Math.floor(Math.random() * kinds.length)],
+        size: rand(0.85, 1.15),
+        seed: rand(0, 6.28)
+      });
+      placed++;
+    }
+
+    var ringCount = Math.round(YARD * 1.2);
+    for (i = 0; i < ringCount; i++) {
+      var side = i % 4;
+      var along = rand(-1, YARD);
+      var out = rand(1.2, 3.0);
+      var rx, ry;
+      if (side === 0) { rx = along; ry = -out; }
+      else if (side === 1) { rx = -out; ry = along; }
+      else if (side === 2) { rx = YARD - 1 + out; ry = along; }
+      else { rx = along; ry = YARD - 1 + out; }
+      // keep the gate and the customer queue clear
+      if (ry > YARD - 2 && rx > desk.wx - 3 && rx < desk.wx + 4) continue;
+      scenery.push({
+        wx: rx,
+        wy: ry,
+        kind: kinds[Math.floor(Math.random() * kinds.length)],
+        size: rand(0.8, 1.15),
         seed: rand(0, 6.28)
       });
     }
@@ -473,7 +569,7 @@
 
   function expandYard() {
     YARD += 2;
-    swordPrice *= 1.6;
+    swordPrice *= 1.2;
     layout();
     applyScale();
     // A fresh cannon on the new corner as a trophy for expanding.
@@ -481,6 +577,26 @@
     if (cannons.length > 6) cannons.shift();
     bakeGround();
     puff(YARD / 2, YARD / 2, 20, 30, "#ffd166", 220);
+  }
+
+  // When the yard is full, the only way up is a bigger workshop: a fresh yard,
+  // a new product worth far more, and a permanent multiplier.
+  function newWorkshop() {
+    tier++;
+    tierMul *= 3;
+    YARD = startYard();
+    carryCap = 5;
+    walkSpeed = 3.6;
+    forgeMul = 1;
+    mineMul = 1;
+    swordPrice = 5 * tierMul;
+    money = 0;
+    buildWorld();
+    applyScale();
+    bakeSprites();
+    sfx.goal();
+    floater(player.wx, player.wy, 100, "NEW WORKSHOP!", "#ffd166", 26);
+    save();
   }
 
   function addHelper() {
@@ -517,27 +633,28 @@
     desk = { wx: 0, wy: 0, stock: 0 };
 
     pads = [
-      makePad("carry", "CARRY", 20, 1.5, function () {
+      makePad("carry", "CARRY", 20, 2.0, function () {
         carryCap += 2;
       }),
-      makePad("forge", "FORGE", 30, 1.5, function () {
-        forgeMul *= 1.18;
+      makePad("forge", "FORGE", 30, 2.0, function () {
+        forgeMul *= 1.1;
       }),
-      makePad("mine", "MINE", 25, 1.5, function () {
-        mineMul *= 1.18;
+      makePad("mine", "MINE", 25, 2.0, function () {
+        mineMul *= 1.1;
       }),
-      makePad("value", "VALUE", 55, 1.5, function () {
-        swordPrice *= 1.25;
+      makePad("value", "VALUE", 55, 2.0, function () {
+        swordPrice *= 1.12;
         bakeSprites();
       }),
-      makePad("boots", "BOOTS", 45, 1.6, function () {
-        walkSpeed = Math.min(9, walkSpeed * 1.07);
+      makePad("boots", "BOOTS", 45, 2.4, function () {
+        walkSpeed = Math.min(8, walkSpeed * 1.05);
       }),
-      makePad("hire", "HIRE", 90, 1.75, function () {
+      makePad("hire", "HIRE", 90, 2.3, function () {
         addHelper();
       }),
-      makePad("expand", "EXPAND", 260, 2.2, function () {
-        expandYard();
+      makePad("expand", "EXPAND", 300, 3.4, function () {
+        if (YARD + 2 <= maxYard()) expandYard();
+        else newWorkshop();
       })
     ];
 
@@ -561,12 +678,33 @@
 
   // ---------------------------------------------------------------- customers
 
+  // Richer customers show up as the workshop tiers climb: bigger orders,
+  // bigger tips, and a different look in the queue.
+  var CUSTOMER_KINDS = [
+    { id: "villager", body: "#dfe4ea", legs: "#aab3bd", hat: "#8e9aa8", lo: 3, hi: 6, tip: 1.0, from: 0 },
+    { id: "knight", body: "#9dbdf0", legs: "#5b7fb5", hat: "#cfe0f7", lo: 5, hi: 9, tip: 1.5, from: 0 },
+    { id: "merchant", body: "#e6bd7e", legs: "#b08d4e", hat: "#f7e2b4", lo: 8, hi: 13, tip: 2.2, from: 1 },
+    { id: "noble", body: "#cf9ceb", legs: "#8f5cb0", hat: "#ffd75e", lo: 12, hi: 19, tip: 3.2, from: 2 }
+  ];
+
+  function pickCustomerKind() {
+    var pool = [];
+    for (var i = 0; i < CUSTOMER_KINDS.length; i++) {
+      if (CUSTOMER_KINDS[i].from > tier) continue;
+      var weight = i === 0 ? 5 : Math.max(1, 4 - i + Math.min(3, tier));
+      for (var w = 0; w < weight; w++) pool.push(CUSTOMER_KINDS[i]);
+    }
+    return pool[Math.floor(Math.random() * pool.length)] || CUSTOMER_KINDS[0];
+  }
+
   function spawnCustomer() {
     if (customers.length >= QUEUE.length) return;
+    var kind = pickCustomerKind();
     customers.push({
+      kind: kind,
       wx: YARD - 1.5,
       wy: YARD + 3.2,
-      want: randInt(3, 6),
+      want: randInt(kind.lo, kind.hi),
       slot: customers.length,
       leaving: false,
       fade: 1,
@@ -618,7 +756,7 @@
           c.want--;
           puff(desk.wx, desk.wy, 34, 3, "#bfe6ff", 60);
           if (c.want === 0) {
-            var bonus = Math.round(swordPrice * 4);
+            var bonus = Math.round(swordPrice * 4 * (c.kind ? c.kind.tip : 1));
             money += bonus;
             earned += bonus;
             floater(c.wx, c.wy, 62, "+" + money$(bonus), "#ffd166", 22);
@@ -814,7 +952,7 @@
       var plot = plots[q];
       if (!plotOpen(q)) continue;
       if (!near(player, plot, 0.95)) continue;
-      if (payInto(plot, plotPrice(), dt)) {
+      if (payInto(plot, plot.price, dt)) {
         buildStation(plot);
         sfx.buy();
         puff(plot.wx, plot.wy, 20, 26, "#f6d9a8", 170);
@@ -973,26 +1111,26 @@
 
     var plot = null;
     for (var q = 0; q < plots.length; q++) {
-      if (plotOpen(q) && money >= plotPrice()) {
+      if (plotOpen(q) && money >= plots[q].price) {
         plot = plots[q];
         break;
       }
     }
 
     if (player.carry > 0) {
-      text = "Carry them to the counter";
+      text = "Carry the " + product().unit + "s to the counter";
       arrow = desk;
-    } else if (plot && (!cheapest || plotPrice() <= padPrice(cheapest))) {
+    } else if (plot && (!cheapest || plot.price <= padPrice(cheapest))) {
       text = "Build a forge on the empty plot";
       arrow = plot;
     } else if (cheapest) {
       text = "Stand on the " + money$(padPrice(cheapest)) + " " + cheapest.label + " pad";
       arrow = cheapest;
     } else if (stock > 0) {
-      text = "Walk over a rack to grab swords";
+      text = "Walk over a rack to grab " + product().unit + "s";
       arrow = fullest;
     } else {
-      text = forges.length > 1 ? "The forges are working — wait for swords" : "The forge is working — wait for swords";
+      text = (forges.length > 1 ? "The forges are working — wait for " : "The forge is working — wait for ") + product().unit + "s";
       arrow = null;
     }
 
@@ -1021,6 +1159,8 @@
         forgeMul: forgeMul,
         mineMul: mineMul,
         goalIndex: goalIndex,
+        tier: tier,
+        tierMul: tierMul,
         helpers: helpers.length,
         pads: pads.map(function (p) { return p.level; }),
         built: built
@@ -1050,6 +1190,8 @@
     swordPrice = 5;
     forgeMul = 1;
     mineMul = 1;
+    tier = 0;
+    tierMul = 1;
     YARD = 9;
   }
 
@@ -1070,7 +1212,9 @@
     if (!d || d.v !== 1) return false;
 
     resetProgress();
-    YARD = d.yard || 9;
+    tier = d.tier || 0;
+    tierMul = d.tierMul || 1;
+    YARD = d.yard || startYard();
     buildWorld();
 
     money = d.money || 0;
@@ -1084,6 +1228,8 @@
     forgeMul = d.forgeMul || 1;
     mineMul = d.mineMul || 1;
     goalIndex = d.goalIndex || 0;
+    tier = d.tier || 0;
+    tierMul = d.tierMul || 1;
 
     var levels = d.pads || [];
     for (var i = 0; i < pads.length; i++) pads[i].level = levels[i] || 0;
@@ -1351,6 +1497,10 @@
     sprites.bush = makeSprite(36, 36, 18, 25, bushShape);
     sprites.rock = makeSprite(30, 30, 15, 19, rockShape);
     sprites.tuft = makeSprite(22, 18, 11, 14, tuftShape);
+    sprites.barrel = makeSprite(26, 34, 13, 29, barrelShape);
+    sprites.crate = makeSprite(28, 30, 14, 25, crateShape);
+    sprites.banner = makeSprite(32, 50, 16, 45, bannerShape);
+    sprites.torch = makeSprite(20, 46, 10, 41, torchShape);
   }
 
   // Swords visibly improve as the VALUE upgrade climbs, which is the cheapest
@@ -1371,6 +1521,15 @@
 
   function swordShape() {
     var kit = SWORD_TIERS[swordTier()];
+    var kind = tier % 5;
+    if (kind === 1) shieldShape(kit);
+    else if (kind === 2) axeShape(kit);
+    else if (kind === 3) crownShape(kit);
+    else if (kind === 4) staffShape(kit);
+    else bladeShape(kit);
+  }
+
+  function bladeShape(kit) {
     ctx.fillStyle = kit.blade;
     ctx.beginPath();
     ctx.moveTo(-13, -3.4);
@@ -1388,6 +1547,89 @@
     ctx.fillRect(-21.5, -2.2, 5.5, 4.4);
     ctx.beginPath();
     ctx.arc(-22, 0, 2.6, 0, 6.2832);
+    ctx.fill();
+  }
+
+  function shieldShape(kit) {
+    ctx.fillStyle = kit.guard;
+    ctx.beginPath();
+    ctx.moveTo(-15, -6.2);
+    ctx.lineTo(7, -6.2);
+    ctx.quadraticCurveTo(13, 0, 7, 6.2);
+    ctx.lineTo(-15, 6.2);
+    ctx.quadraticCurveTo(-20, 0, -15, -6.2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = kit.blade;
+    ctx.beginPath();
+    ctx.moveTo(-12, -3.6);
+    ctx.lineTo(5, -3.6);
+    ctx.quadraticCurveTo(9, 0, 5, 3.6);
+    ctx.lineTo(-12, 3.6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = kit.grip;
+    ctx.beginPath();
+    ctx.arc(-4, 0, 2.8, 0, 6.2832);
+    ctx.fill();
+  }
+
+  function axeShape(kit) {
+    ctx.fillStyle = kit.grip;
+    ctx.fillRect(-21, -1.9, 28, 3.8);
+    ctx.fillStyle = kit.blade;
+    ctx.beginPath();
+    ctx.moveTo(0, -6.4);
+    ctx.quadraticCurveTo(11, -6.6, 10, 0);
+    ctx.quadraticCurveTo(11, 6.6, 0, 6.4);
+    ctx.lineTo(2, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = kit.edge;
+    ctx.fillRect(1, -5, 4, 2);
+    ctx.fillStyle = kit.guard;
+    ctx.fillRect(-3, -5.4, 3.4, 10.8);
+  }
+
+  function crownShape(kit) {
+    ctx.fillStyle = kit.guard;
+    ctx.beginPath();
+    ctx.moveTo(-16, 5.4);
+    ctx.lineTo(12, 5.4);
+    ctx.lineTo(12, -1.4);
+    ctx.lineTo(7, -6.4);
+    ctx.lineTo(2, -1.4);
+    ctx.lineTo(-3, -6.4);
+    ctx.lineTo(-8, -1.4);
+    ctx.lineTo(-13, -6.4);
+    ctx.lineTo(-16, -1.4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = kit.edge;
+    ctx.fillRect(-16, 1.4, 28, 2.2);
+    ctx.fillStyle = kit.grip;
+    ctx.beginPath();
+    ctx.arc(-3, 2.4, 2.2, 0, 6.2832);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(7, 2.4, 2.2, 0, 6.2832);
+    ctx.fill();
+  }
+
+  function staffShape(kit) {
+    ctx.fillStyle = kit.grip;
+    ctx.fillRect(-21, -1.7, 30, 3.4);
+    ctx.fillStyle = kit.guard;
+    ctx.beginPath();
+    ctx.arc(9, 0, 6.4, 0, 6.2832);
+    ctx.fill();
+    ctx.fillStyle = kit.blade;
+    ctx.beginPath();
+    ctx.arc(9, 0, 4.2, 0, 6.2832);
+    ctx.fill();
+    ctx.fillStyle = kit.edge;
+    ctx.beginPath();
+    ctx.arc(7.6, -1.4, 1.7, 0, 6.2832);
     ctx.fill();
   }
 
@@ -1552,29 +1794,29 @@
 
   function padFace(wx, wy, price, paid, label, sub, affordable) {
     var frac = clamp(paid / price, 0, 1);
-    diamond(wx, wy, 44, 22 * GY);
+    diamond(wx, wy, 36, 18 * GY);
     ctx.fillStyle = affordable ? "#ffe9a8" : "#f7f3e8";
     ctx.fill();
     if (affordable) {
       ctx.save();
       ctx.strokeStyle = "rgba(255,255,255," + (0.5 + 0.5 * Math.sin(time * 5)) + ")";
       ctx.lineWidth = 3;
-      diamond(wx, wy, 47, 23.5 * GY);
+      diamond(wx, wy, 38.5, 19.3 * GY);
       ctx.stroke();
       ctx.restore();
     }
 
-    var hh = 19.5 * GY;
-    diamond(wx, wy, 39, hh);
+    var hh = 16 * GY;
+    diamond(wx, wy, 32, hh);
     ctx.fillStyle = "#8a7f6a";
     ctx.fill();
     if (frac > 0) {
       ctx.save();
-      diamond(wx, wy, 39, hh);
+      diamond(wx, wy, 32, hh);
       ctx.clip();
       var c0 = proj(wx, wy, 0);
       ctx.fillStyle = "#5fc96b";
-      ctx.fillRect(c0.x - 40, c0.y + hh - 2 * hh * frac, 80, 2 * hh * frac);
+      ctx.fillRect(c0.x - 34, c0.y + hh - 2 * hh * frac, 68, 2 * hh * frac);
       ctx.restore();
     }
 
@@ -1585,7 +1827,7 @@
     ctx.fillStyle = "#fff";
     ctx.strokeStyle = "rgba(0,0,0,0.45)";
     ctx.lineWidth = 3;
-    ctx.font = "800 15px 'Trebuchet MS', sans-serif";
+    ctx.font = "800 14px 'Trebuchet MS', sans-serif";
     ctx.strokeText(label, p.x, p.y - 4);
     ctx.fillText(label, p.x, p.y - 4);
     ctx.font = "800 9px 'Trebuchet MS', sans-serif";
@@ -1608,19 +1850,24 @@
     return p;
   }
 
+  function padLabel(pad) {
+    if (pad.id === "expand" && YARD + 2 > maxYard()) return "NEW SHOP";
+    return pad.label + " Lv" + (pad.level + 1);
+  }
+
   function drawPad(pad) {
     var price = padPrice(pad);
-    padFace(pad.wx, pad.wy, price, pad.paid, money$(price), pad.label + " Lv" + (pad.level + 1), money >= price);
+    padFace(pad.wx, pad.wy, price, pad.paid, money$(price), padLabel(pad), money >= price);
   }
 
   function drawPlot(plot) {
-    var price = plotPrice();
+    var price = plot.price;
     var p = padFace(plot.wx, plot.wy, price, plot.paid, money$(price), "NEW FORGE", money >= price);
     ctx.save();
     ctx.setLineDash([7, 6]);
     ctx.strokeStyle = "rgba(255,255,255,0.75)";
     ctx.lineWidth = 3;
-    diamond(plot.wx, plot.wy, 52, 26 * GY);
+    diamond(plot.wx, plot.wy, 43, 21.5 * GY);
     ctx.stroke();
     ctx.restore();
   }
@@ -1645,9 +1892,17 @@
     box(f.wx, f.wy, 20, sx * 1.06, sy * 1.06, 5, "#e0a45f", "#b87a3f", "#a06834");
   }
 
+  var FORGE_KITS = [
+    { baseTop: "#9aa1a8", baseLeft: "#7d848b", baseRight: "#6b7278", stackTop: "#b5673a", stackLeft: "#96522c", stackRight: "#7f4423" },
+    { baseTop: "#8f9bb0", baseLeft: "#717d92", baseRight: "#5f6a7d", stackTop: "#6f86c4", stackLeft: "#586da6", stackRight: "#47588a" },
+    { baseTop: "#a89b86", baseLeft: "#8b806e", baseRight: "#74695a", stackTop: "#c9a13f", stackLeft: "#a88230", stackRight: "#8c6b26" },
+    { baseTop: "#8e7fa8", baseLeft: "#72658a", baseRight: "#5e5474", stackTop: "#9a5fc4", stackLeft: "#7d4ba1", stackRight: "#653c84" }
+  ];
+
   function drawForge(forge) {
     shadow(forge.wx, forge.wy, 40, 20, 0.18);
-    box(forge.wx, forge.wy, 0, 1.5, 1.5, 26, "#9aa1a8", "#7d848b", "#6b7278");
+    var kit = FORGE_KITS[tier % FORGE_KITS.length];
+    box(forge.wx, forge.wy, 0, 1.5, 1.5, 26, kit.baseTop, kit.baseLeft, kit.baseRight);
     // fire mouths
     var f0 = proj(forge.wx, forge.wy, 10);
     var glow = 0.5 + forge.heat * 0.5;
@@ -1659,9 +1914,9 @@
     ctx.ellipse(f0.x + 15, f0.y + 6, 6, 8, 0, 0, 6.2832);
     ctx.fill();
 
-    box(forge.wx, forge.wy, 26, 1.05, 1.05, 30, "#b5673a", "#96522c", "#7f4423");
+    box(forge.wx, forge.wy, 26, 1.05, 1.05, 30, kit.stackTop, kit.stackLeft, kit.stackRight);
     var top = proj(forge.wx, forge.wy, 56);
-    ctx.fillStyle = "#8f4f2a";
+    ctx.fillStyle = kit.stackRight;
     ctx.beginPath();
     ctx.ellipse(top.x, top.y, 20, 10 * GY, 0, 0, 6.2832);
     ctx.fill();
@@ -1820,13 +2075,14 @@
   }
 
   function drawCustomer(c) {
+    var kind = c.kind || CUSTOMER_KINDS[0];
     var p = drawGuy(c.wx, c.wy, 0, {
       step: c.step,
       face: -1,
-      body: "#dfe4ea",
-      legs: "#aab3bd",
+      body: kind.body,
+      legs: kind.legs,
       skin: "#ffd9a8",
-      hat: "#8e9aa8",
+      hat: kind.hat,
       cape: false,
       alpha: clamp(c.fade, 0, 1)
     });
@@ -1879,6 +2135,89 @@
     ctx.fillStyle = "#b6bec5";
     ctx.beginPath();
     ctx.ellipse(-3, -9, 7, 5, 0, 0, 6.2832);
+    ctx.fill();
+  }
+
+  function barrelShape() {
+    ctx.fillStyle = "rgba(0,0,0,0.16)";
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 9, 4.5 * GY, 0, 0, 6.2832);
+    ctx.fill();
+    ctx.fillStyle = "#a2652f";
+    roundRect(-8, -22, 16, 22, 5);
+    ctx.fill();
+    ctx.fillStyle = "#c07c3c";
+    roundRect(-8, -22, 8, 22, 5);
+    ctx.fill();
+    ctx.fillStyle = "#7d4a1f";
+    ctx.fillRect(-8, -17, 16, 2.6);
+    ctx.fillRect(-8, -8, 16, 2.6);
+    ctx.fillStyle = "#d9954f";
+    ctx.beginPath();
+    ctx.ellipse(0, -22, 8, 3.6, 0, 0, 6.2832);
+    ctx.fill();
+  }
+
+  function crateShape() {
+    ctx.fillStyle = "rgba(0,0,0,0.16)";
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 10, 5 * GY, 0, 0, 6.2832);
+    ctx.fill();
+    ctx.fillStyle = "#b3762f";
+    ctx.fillRect(-10, -18, 20, 18);
+    ctx.fillStyle = "#cf8f43";
+    ctx.fillRect(-10, -18, 10, 18);
+    ctx.fillStyle = "#8a5620";
+    ctx.fillRect(-10, -18, 20, 2.4);
+    ctx.fillRect(-10, -2.4, 20, 2.4);
+    ctx.beginPath();
+    ctx.moveTo(-9, -3.5);
+    ctx.lineTo(9, -16.5);
+    ctx.lineTo(9, -14);
+    ctx.lineTo(-9, -1);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  function bannerShape() {
+    ctx.fillStyle = "rgba(0,0,0,0.16)";
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 7, 3.5 * GY, 0, 0, 6.2832);
+    ctx.fill();
+    ctx.fillStyle = "#8a5620";
+    ctx.fillRect(-1.8, -40, 3.6, 40);
+    ctx.fillStyle = "#c8443c";
+    ctx.beginPath();
+    ctx.moveTo(1.8, -39);
+    ctx.lineTo(14, -39);
+    ctx.lineTo(14, -19);
+    ctx.lineTo(7.9, -24);
+    ctx.lineTo(1.8, -19);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = "#ffd75e";
+    ctx.beginPath();
+    ctx.arc(7.9, -31, 3.2, 0, 6.2832);
+    ctx.fill();
+  }
+
+  function torchShape() {
+    ctx.fillStyle = "rgba(0,0,0,0.16)";
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 6, 3 * GY, 0, 0, 6.2832);
+    ctx.fill();
+    ctx.fillStyle = "#7d4a1f";
+    ctx.fillRect(-2, -30, 4, 30);
+    ctx.fillStyle = "#5d5f63";
+    roundRect(-4.5, -35, 9, 7, 3);
+    ctx.fill();
+    ctx.fillStyle = "#f5811f";
+    ctx.beginPath();
+    ctx.ellipse(0, -38, 5, 7, 0, 0, 6.2832);
+    ctx.fill();
+    ctx.fillStyle = "#ffd75e";
+    ctx.beginPath();
+    ctx.ellipse(0, -39, 2.6, 4.2, 0, 0, 6.2832);
     ctx.fill();
   }
 
@@ -2186,6 +2525,8 @@
 
   window.addEventListener("resize", resize);
   window.addEventListener("orientationchange", resize);
+
+
 
 
 
